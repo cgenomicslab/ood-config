@@ -1,0 +1,28 @@
+---
+# Tells the portal how to reach Slurm on cglab-2, and how interactive apps start there.
+# Installed to /etc/ood/config/clusters.d/cglab2.yml by apply-portal-config.sh.
+v2:
+  metadata:
+    title: "cglab-2 (test)"
+  login:
+    host: "cglab-2"
+  job:
+    adapter: "slurm"
+    # No "cluster:" line here. It makes the portal call sbatch with --clusters, which only works
+    # when Slurm has an accounting database. Add it back if one is set up.
+    bin: "/usr/bin"
+    conf: "/etc/slurm/slurm.conf"
+  batch_connect:
+    # Settings wrapped around every interactive app's job script. %s is the app's own script.
+    # set_host is the name the portal uses to reach the job; it must match host_regex in ood_portal.yml.
+    basic:
+      script_wrapper: |
+        %s
+      set_host: "host=cglab-2"
+    # Apps that show a remote desktop (VNC). Software installed by software/install-software.sh.
+    vnc:
+      script_wrapper: |
+        export PATH="/opt/TurboVNC/bin:$PATH"
+        export WEBSOCKIFY_CMD="/opt/conda/envs/websockify/bin/websockify"
+        %s
+      set_host: "host=cglab-2"

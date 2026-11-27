@@ -1,0 +1,61 @@
+---
+# Open OnDemand portal configuration for cglab-2 (test install).
+# Installed to /etc/ood/config/ood_portal.yml by apply-portal-config.sh.
+# Anything not set here keeps the package default.
+
+# The address users type. The login service is tied to it.
+servername: 139.91.66.55
+
+# HTTPS with a self-signed certificate (created by step3-configure.sh). Port 80 redirects to 443.
+ssl:
+  - 'SSLCertificateFile "/etc/ssl/certs/ood-cglab-2.crt"'
+  - 'SSLCertificateKeyFile "/etc/ssl/private/ood-cglab-2.key"'
+
+# Apache talks to the login service through this same address. The certificate is self-signed,
+# so that check has to be switched off. Remove this once there is a real certificate.
+oidc_settings:
+  OIDCSSLValidateServer: 'Off'
+  # How long the login page may stay open before the password is submitted (seconds).
+  # The default is 300; after that, submitting gives "Bad Request".
+  OIDCStateTimeout: '1800'
+
+# Let the portal forward the browser to sessions (Jupyter, Desktop, ...) running in Slurm jobs.
+# host_regex lists the machines it may forward to: here only this one. Keep it this narrow.
+host_regex: 'cglab-2'
+node_uri: '/node'
+rnode_uri: '/rnode'
+
+# Secret used to encrypt login session cookies. The real value is not kept in this repo:
+# step3-configure.sh generates it once into /etc/ood/oidc_crypto_passphrase (root only)
+# and substitutes it here when installing the file.
+oidc_crypto_passphrase: "@OIDC_CRYPTO_PASSPHRASE@"
+
+# Login service (Dex) checking passwords against the lab LDAP on the Synology.
+# Only members of the LDAP group "cglab" can log in.
+# The LDAP connection is not encrypted, as for the other lab clients.
+dex:
+  # The login page: our theme (branding/hibu/login-theme, linked in by apply-portal-config.sh)
+  # and the texts shown on it.
+  frontend:
+    theme: hibu
+    issuer: "HIBU OnDemand"
+    extra:
+      loginTitle: "Log in"
+      loginAlertType: "light"
+      loginAlertMessage: "Jupyter, RStudio and a Linux desktop on the cluster, from your browser. Use your lab username and password."
+      loginButtonText: "Log in"
+  connectors:
+    - type: ldap
+      id: ldap
+      name: CGLab account
+      config:
+        host: 139.91.66.51:389
+        insecureNoSSL: true
+        userSearch:
+          baseDN: cn=users,dc=cglab
+          filter: "(&(objectClass=posixAccount)(memberOf=cn=cglab,cn=groups,dc=cglab))"
+          username: uid
+          idAttr: uid
+          emailAttr: mail
+          nameAttr: cn
+          preferredUsernameAttr: uid

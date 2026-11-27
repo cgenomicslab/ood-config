@@ -1,0 +1,68 @@
+/* HIBU OnDemand: the login page.
+   A theme for the portal's login service (Dex). It restyles the stock login page with CSS only:
+   the page's markup comes from the package and is not changed. Texts on the page (title, note,
+   button) are set in the site's ood_portal.yml under dex > frontend > extra.
+   Colours are the IMBB palette, light. The login page has no palette menu. */
+
+body {
+  background: #F7F8FA;
+  color: #0F172A;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+/* Top bar: the portal's name as text, in place of the stock logo image. */
+.ood-nav { background-color: #0F2E5A; padding: 0.7rem 1rem; }
+.ood-nav-logo { display: none; }
+.ood-nav .navbar-brand { margin: 0 !important; padding: 0; }
+.ood-nav .navbar-brand::after {
+  content: "HIBU OnDemand";
+  color: #FFFFFF; font-size: 1.15rem; font-weight: 600; letter-spacing: 0.01em;
+}
+
+/* The login card: narrow and plain. */
+.card {
+  width: 100% !important; max-width: 24rem;
+  margin-top: 4rem !important;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0; border-radius: 0.6rem;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06) !important;
+}
+.card-body { padding: 1.75rem; }
+.ood-logo-container { display: none; }
+.card-title { font-size: 1.15rem; font-weight: 600; margin-bottom: 0.5rem; }
+
+/* The short note under the title. */
+.alert {
+  padding: 0; margin: 0 0 1.25rem;
+  background: none; border: 0;
+  color: #5E6880; font-size: 0.9rem; line-height: 1.45;
+}
+
+label { font-size: 0.875rem; color: #5E6880; margin-bottom: 0.25rem; }
+.form-group { margin-bottom: 1rem; }
+.form-control { border-color: #CBD5E1; border-radius: 0.4rem; }
+.form-control:focus { border-color: #1B4A8A; box-shadow: 0 0 0 0.2rem rgba(27, 74, 138, 0.2); }
+
+.btn-dark {
+  width: 100%; margin-top: 0.25rem; padding: 0.55rem;
+  background-color: #1B4A8A; border-color: #1B4A8A; border-radius: 0.4rem; font-weight: 600;
+}
+.btn-dark:hover, .btn-dark:focus, .btn-dark:active {
+  background-color: #0F2E5A !important; border-color: #0F2E5A !important;
+}
+
+/* Under the card: the institute marks, then the credit line. */
+.container > .row { flex-direction: column; align-items: center; }
+.container > .row::after {
+  content: "";
+  width: 13.3rem; height: 1.8rem; margin-top: 2rem; opacity: 0.6;
+  background:
+    url("mark-imbb.svg")  0      50% / 6.6rem auto no-repeat,
+    url("mark-forth.svg") 8.2rem 50% / 1.8rem auto no-repeat,
+    url("mark-cglab.png") 11.5rem 50% / 1.8rem auto no-repeat;
+}
+.container::after {
+  content: "Adapted by CGLab \00b7  powered by Open OnDemand";
+  display: block; margin: 0.9rem 0 2rem;
+  text-align: center; color: #5E6880; font-size: 0.8rem;
+}

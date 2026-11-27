@@ -1,0 +1,27 @@
+# Sourced by the job before JupyterLab starts. It must set $port and $password,
+# which the portal uses to connect the browser to the session. $host is already set.
+
+port=$(find_port)
+
+# One-time password for this session, stored hashed in the Jupyter config.
+SALT="$(create_passwd 16)"
+password="$(create_passwd 16)"
+PASSWORD_SHA1="$(echo -n "${password}${SALT}" | openssl dgst -sha1 | awk '{print $NF}')"
+
+export CONFIG_FILE="${PWD}/config.py"
+
+(
+umask 077
+cat > "${CONFIG_FILE}" << EOL
+c.ServerApp.ip = '0.0.0.0'
+c.ServerApp.port = ${port}
+c.ServerApp.port_retries = 0
+c.ServerApp.base_url = '/node/${host}/${port}/'
+c.ServerApp.open_browser = False
+c.ServerApp.allow_origin = '*'
+c.ServerApp.root_dir = '${HOME}'
+c.ServerApp.disable_check_xsrf = True
+c.IdentityProvider.token = ''
+c.PasswordIdentityProvider.hashed_password = 'sha1:${SALT}:${PASSWORD_SHA1}'
+EOL
+)

@@ -1,0 +1,66 @@
+---
+# Dashboard settings for the HIBU OnDemand identity.
+# Copied to /etc/ood/config/ondemand.d/hibu.yml by apply-portal-config.sh. It must be a copy
+# owned by root; the portal ignores settings files owned by anyone else.
+# After changing this file, run apply-portal-config.sh again.
+# Changes to the files under public/ need only a page reload.
+
+# Name shown in the top bar and the browser tab.
+dashboard_title: "HIBU OnDemand"
+
+# ---- Landing page --------------------------------------------------------------------------
+# Our own heading replaces the portal's default welcome block.
+disable_dashboard_welcome_message: true
+
+# Large buttons at the top of the landing page (and a matching menu in the top bar).
+pinned_apps:
+  - sys/jupyter
+  - sys/rstudio
+  - sys/desktop
+  - sys/files
+  - sys/activejobs
+
+# The page is a grid: rows of columns (widths add up to 12), each holding blocks ("widgets").
+# Blocks starting with hibu_ are ours, in branding/hibu/dashboard/views/widgets/.
+dashboard_layout:
+  rows:
+    # Top: what you can start (left) and your own status (right).
+    - columns:
+        - width: 8
+          widgets:
+            - hibu_welcome
+            - pinned_apps
+            - recently_used_apps
+        - width: 4
+          widgets:
+            - hibu_account
+    # Below: your sessions and the cluster (left), your usage (right).
+    - columns:
+        - width: 8
+          widgets:
+            - hibu_sessions
+            - system_status
+            - motd
+        - width: 4
+          widgets:
+            - hibu_usage_brief
+
+# ---- Extra pages -----------------------------------------------------------------------------
+# Reached at /pun/sys/dashboard/custom/<name>; linked from the top bar and the account card.
+custom_pages:
+  usage:
+    rows:
+      - columns:
+          - width: 12
+            widgets:
+              - hibu_usage
+
+# ---- Look --------------------------------------------------------------------------------------
+# Our stylesheets and scripts, served from /public/hibu/ (the public/ folder next to this one).
+# Order matters: the palette list before the code that uses it.
+custom_css_files:
+  - "/hibu/palettes.css"
+  - "/hibu/hibu.css"
+custom_javascript_files:
+  - "/hibu/palettes.js"
+  - "/hibu/hibu.js"

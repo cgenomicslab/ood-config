@@ -1,0 +1,112 @@
+<%# The Usage page: your own usage and the totals per group, over a chosen period. %>
+<%-
+  days   = HibuUsage.period(params[:days])
+  mine   = HibuUsage.accounting? ? HibuUsage.my_usage(days) : nil
+  groups = mine ? HibuUsage.group_totals(days) : nil
+  my_groups = HibuUsage.slurm_accounts
+-%>
+<div class="hibu-usage">
+  <div class="d-flex flex-wrap align-items-center justify-content-between mb-3 gap-2">
+    <h1 class="h3 mb-0">Usage</h1>
+    <div class="btn-group" role="group" aria-label="Period">
+      <%- HibuUsage::PERIODS.each do |value, label| -%>
+        <%= link_to label, custom_pages_path(page_code: 'usage', days: value),
+                    class: "btn btn-sm #{value == days ? 'btn-primary' : 'btn-outline-primary'}",
+                    'aria-current': (value == days ? 'true' : nil) %>
+      <%- end -%>
+    </div>
+  </div>
+
+  <%- if mine.nil? -%>
+    <div class="alert alert-warning">
+      Usage records are not available. The scheduler is not keeping job records, or it did not answer.
+    </div>
+  <%- else -%>
+    <p class="text-muted">
+      One core-hour is one CPU reserved for one hour, whether or not the job kept it busy.
+      Numbers are refreshed every few minutes.
+    </p>
+
+    <div class="row">
+      <div class="col-md-5">
+        <div class="card mb-4 hibu-card">
+          <div class="card-header">My usage · <%= HibuUsage::PERIODS[days].downcase %></div>
+          <div class="card-body">
+            <div class="hibu-figures">
+              <div><span class="hibu-figure"><%= HibuUsage.hours(mine[:core_hours]) %></span><span class="hibu-figure-label">core-hours</span></div>
+              <div><span class="hibu-figure"><%= mine[:jobs] %></span><span class="hibu-figure-label">jobs</span></div>
+            </div>
+            <%- if mine[:by_state].any? -%>
+              <table class="table table-sm mt-3 mb-0">
+                <thead><tr><th>Outcome</th><th class="text-end">Jobs</th></tr></thead>
+                <tbody>
+                  <%- mine[:by_state].each do |state, count| -%>
+                    <tr><td><%= state.capitalize %></td><td class="text-end"><%= count %></td></tr>
+                  <%- end -%>
+                </tbody>
+              </table>
+            <%- end -%>
+          </div>
+        </div>
+      </div>
+
+      <div class="col-md-7">
+        <div class="card mb-4 hibu-card">
+          <div class="card-header">Per group · <%= HibuUsage::PERIODS[days].downcase %></div>
+          <div class="card-body">
+            <%- if groups.blank? -%>
+              <p class="text-muted mb-0">No jobs were recorded in this period.</p>
+            <%- else -%>
+              <table class="table table-sm mb-0 hibu-groups">
+                <thead>
+                  <tr><th>Group</th><th class="text-end">Jobs</th><th class="text-end">Core-hours</th><th>Share</th></tr>
+                </thead>
+                <tbody>
+                  <%- groups.each do |row| -%>
+                    <tr class="<%= 'hibu-mine' if my_groups.include?(row[:account]) %>">
+                      <td><%= row[:account] %><%= ' (yours)' if my_groups.include?(row[:account]) %></td>
+                      <td class="text-end"><%= row[:jobs] %></td>
+                      <td class="text-end"><%= HibuUsage.hours(row[:core_hours]) %></td>
+                      <td class="hibu-share">
+                        <progress max="100" value="<%= (row[:share] * 100).round %>"><%= (row[:share] * 100).round %>%</progress>
+                        <span><%= (row[:share] * 100).round %>%</span>
+                      </td>
+                    </tr>
+                  <%- end -%>
+                </tbody>
+              </table>
+            <%- end -%>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mb-4 hibu-card">
+      <div class="card-header">My last jobs</div>
+      <div class="card-body">
+        <%- if mine[:recent].empty? -%>
+          <p class="text-muted mb-0">You ran no jobs in this period.</p>
+        <%- else -%>
+          <table class="table table-sm mb-0">
+            <thead>
+              <tr><th>Job</th><th>Name</th><th>Started</th><th>Outcome</th><th class="text-end">CPUs</th><th class="text-end">Ran for</th><th class="text-end">Core-hours</th></tr>
+            </thead>
+            <tbody>
+              <%- mine[:recent].each do |job| -%>
+                <tr>
+                  <td><%= job.id %></td>
+                  <td><%= job.name.split('/').last(2).join('/') %></td>
+                  <td><%= job.start.tr('T', ' ') %></td>
+                  <td><%= job.state.capitalize %></td>
+                  <td class="text-end"><%= job.cpus %></td>
+                  <td class="text-end"><%= HibuUsage.duration(job.seconds) %></td>
+                  <td class="text-end"><%= HibuUsage.hours(job.cpu_seconds / 3600.0) %></td>
+                </tr>
+              <%- end -%>
+            </tbody>
+          </table>
+        <%- end -%>
+      </div>
+    </div>
+  <%- end -%>
+</div>

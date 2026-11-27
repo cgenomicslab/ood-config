@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# The job itself: start JupyterLab from the software the user chose in the form.
+# Site-specific paths are marked SITE.
+<%-
+  require "shellwords"
+  environment = context.environment.to_s
+  own_env     = Shellwords.escape(context.own_env_path.to_s.strip)
+-%>
+
+cd "${HOME}"
+echo "Starting JupyterLab (software: <%= environment %>) at $(date)"
+
+<%- case environment
+    when "shared" -%>
+# SITE: shared conda environment
+JUPYTER=/opt/conda/envs/jupyter/bin/jupyter-lab
+if [[ ! -x "$JUPYTER" ]]; then
+  echo "ERROR: the lab environment is not installed ($JUPYTER not found)."
+  exit 1
+fi
+set -x
+exec "$JUPYTER" --config="${CONFIG_FILE}"
+<%- when "container" -%>
+# SITE: container image, and the data folders to make visible inside it
+IMAGE=/opt/containers/jupyter-minimal.sif
+if [[ ! -r "$IMAGE" ]]; then
+  echo "ERROR: the container image is not installed ($IMAGE not found)."
+  exit 1
+fi
+set -x
+exec apptainer exec --bind /data "$IMAGE" jupyter-lab --config="${CONFIG_FILE}"
+<%- when "own" -%>
+ENV_PATH=<%= own_env %>
+ENV_PATH="${ENV_PATH/#\~/$HOME}"
+if [[ ! -x "$ENV_PATH/bin/jupyter-lab" ]]; then
+  echo "ERROR: no JupyterLab in '$ENV_PATH'."
+  echo "Give the path of a conda environment that has jupyterlab installed, for example:"
+  echo "  conda create -n myenv python jupyterlab"
+  exit 1
+fi
+export PATH="$ENV_PATH/bin:$PATH"
+set -x
+exec "$ENV_PATH/bin/jupyter-lab" --config="${CONFIG_FILE}"
+<%- else -%>
+echo "ERROR: unknown software choice '<%= Shellwords.escape(environment) %>'."
+exit 1
+<%- end -%>

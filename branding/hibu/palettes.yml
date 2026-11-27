@@ -1,0 +1,117 @@
+# Colour palettes for the portal. Each user picks one in the top bar; "imbb" is the default.
+# After editing, run:  python3 build-palettes.py   (writes public/palettes.css and public/palettes.js)
+#
+# Every palette has a light and a dark variant with the same fields:
+#   bg        page background            surface   cards, menus, form fields
+#   sunk      footer, card headers       border    lines
+#   text      main text                  muted     secondary text
+#   nav       top bar background         nav_ink   top bar text
+#   accent    main buttons               accent_ink  text on main buttons
+#   link      links
+#
+# Sources: "imbb" light is taken from bioinformatics.imbb.forth.gr (its dark variant is derived here).
+# The "Pheno" group uses the brand and accent colours of the Pheno resource, "cglab" those of Vector.
+# The rest are the published colours of each named scheme.
+
+default: imbb
+
+palettes:
+  - id: imbb
+    label: IMBB
+    group: Institute
+    light: {bg: "#F7F8FA", surface: "#FFFFFF", sunk: "#F0F5FC", border: "#E2E8F0", text: "#0F172A", muted: "#5E6880", nav: "#0F2E5A", nav_ink: "#FFFFFF", accent: "#1B4A8A", accent_ink: "#FFFFFF", link: "#2260B0"}
+    dark:  {bg: "#051428", surface: "#0B2040", sunk: "#030D1C", border: "#1C3A66", text: "#E4ECF6", muted: "#9DB0CE", nav: "#0F2E5A", nav_ink: "#FFFFFF", accent: "#F08A3C", accent_ink: "#1A0E02", link: "#8DB8F0"}
+  - id: cglab
+    label: CGLab
+    group: Institute
+    light: {bg: "#F8F6FA", surface: "#FFFFFF", sunk: "#EFEAF4", border: "#E2DAEA", text: "#1E1726", muted: "#665C73", nav: "#652C90", nav_ink: "#FFFFFF", accent: "#652C90", accent_ink: "#FFFFFF", link: "#3F7F86"}
+    dark:  {bg: "#141018", surface: "#1D1724", sunk: "#0D0A10", border: "#33283F", text: "#ECE6F2", muted: "#B0A4BE", nav: "#41195F", nav_ink: "#FFFFFF", accent: "#C29AE6", accent_ink: "#1F0B30", link: "#8CCDD4"}
+
+  - id: nord
+    label: Nord
+    group: Classic
+    light: {bg: "#ECEFF4", surface: "#FFFFFF", sunk: "#E5E9F0", border: "#D8DEE9", text: "#2E3440", muted: "#4C566A", nav: "#3B4252", nav_ink: "#ECEFF4", accent: "#5E81AC", accent_ink: "#FFFFFF", link: "#5E81AC"}
+    dark:  {bg: "#2E3440", surface: "#3B4252", sunk: "#272C36", border: "#4C566A", text: "#ECEFF4", muted: "#D8DEE9", nav: "#242933", nav_ink: "#ECEFF4", accent: "#88C0D0", accent_ink: "#2E3440", link: "#88C0D0"}
+  - id: solarized
+    label: Solarized
+    group: Classic
+    light: {bg: "#FDF6E3", surface: "#FFFBF0", sunk: "#EEE8D5", border: "#E0D9C3", text: "#586E75", muted: "#839496", nav: "#073642", nav_ink: "#EEE8D5", accent: "#268BD2", accent_ink: "#FFFFFF", link: "#268BD2"}
+    dark:  {bg: "#002B36", surface: "#073642", sunk: "#00222B", border: "#0F4654", text: "#93A1A1", muted: "#839496", nav: "#001F27", nav_ink: "#EEE8D5", accent: "#2AA198", accent_ink: "#002B36", link: "#2AA198"}
+  - id: gruvbox
+    label: Gruvbox
+    group: Classic
+    light: {bg: "#FBF1C7", surface: "#FFF8DC", sunk: "#EBDBB2", border: "#D5C4A1", text: "#3C3836", muted: "#7C6F64", nav: "#3C3836", nav_ink: "#FBF1C7", accent: "#AF3A03", accent_ink: "#FFFFFF", link: "#076678"}
+    dark:  {bg: "#282828", surface: "#3C3836", sunk: "#1D2021", border: "#504945", text: "#EBDBB2", muted: "#A89984", nav: "#1D2021", nav_ink: "#EBDBB2", accent: "#FE8019", accent_ink: "#282828", link: "#83A598"}
+  - id: github
+    label: GitHub
+    group: Classic
+    light: {bg: "#FFFFFF", surface: "#FFFFFF", sunk: "#F6F8FA", border: "#D0D7DE", text: "#1F2328", muted: "#656D76", nav: "#24292F", nav_ink: "#FFFFFF", accent: "#0969DA", accent_ink: "#FFFFFF", link: "#0969DA"}
+    dark:  {bg: "#0D1117", surface: "#161B22", sunk: "#010409", border: "#30363D", text: "#E6EDF3", muted: "#8B949E", nav: "#161B22", nav_ink: "#E6EDF3", accent: "#2F81F7", accent_ink: "#FFFFFF", link: "#58A6FF"}
+  - id: one
+    label: One
+    group: Classic
+    light: {bg: "#FAFAFA", surface: "#FFFFFF", sunk: "#F0F0F0", border: "#E5E5E6", text: "#383A42", muted: "#696C77", nav: "#383A42", nav_ink: "#FAFAFA", accent: "#4078F2", accent_ink: "#FFFFFF", link: "#4078F2"}
+    dark:  {bg: "#282C34", surface: "#2F343D", sunk: "#21252B", border: "#3E4451", text: "#ABB2BF", muted: "#7F848E", nav: "#21252B", nav_ink: "#D7DAE0", accent: "#61AFEF", accent_ink: "#1B1F27", link: "#61AFEF"}
+
+  - id: catppuccin
+    label: Catppuccin
+    group: Soft
+    light: {bg: "#EFF1F5", surface: "#FFFFFF", sunk: "#E6E9EF", border: "#CCD0DA", text: "#4C4F69", muted: "#6C6F85", nav: "#4C4F69", nav_ink: "#EFF1F5", accent: "#8839EF", accent_ink: "#FFFFFF", link: "#1E66F5"}
+    dark:  {bg: "#1E1E2E", surface: "#313244", sunk: "#181825", border: "#45475A", text: "#CDD6F4", muted: "#A6ADC8", nav: "#11111B", nav_ink: "#CDD6F4", accent: "#CBA6F7", accent_ink: "#1E1E2E", link: "#89B4FA"}
+  - id: rosepine
+    label: Rosé Pine
+    group: Soft
+    light: {bg: "#FAF4ED", surface: "#FFFAF3", sunk: "#F2E9E1", border: "#DFDAD9", text: "#575279", muted: "#797593", nav: "#575279", nav_ink: "#FAF4ED", accent: "#286983", accent_ink: "#FFFFFF", link: "#907AA9"}
+    dark:  {bg: "#191724", surface: "#1F1D2E", sunk: "#13111C", border: "#403D52", text: "#E0DEF4", muted: "#908CAA", nav: "#26233A", nav_ink: "#E0DEF4", accent: "#EBBCBA", accent_ink: "#191724", link: "#C4A7E7"}
+  - id: everforest
+    label: Everforest
+    group: Soft
+    light: {bg: "#FDF6E3", surface: "#FFFBEF", sunk: "#F4F0D9", border: "#E6E2CC", text: "#5C6A72", muted: "#829181", nav: "#5C6A72", nav_ink: "#FDF6E3", accent: "#8DA101", accent_ink: "#FFFFFF", link: "#3A94C5"}
+    dark:  {bg: "#2D353B", surface: "#343F44", sunk: "#232A2E", border: "#475258", text: "#D3C6AA", muted: "#9DA9A0", nav: "#232A2E", nav_ink: "#D3C6AA", accent: "#A7C080", accent_ink: "#2D353B", link: "#7FBBB3"}
+
+  - id: dracula
+    label: Dracula
+    group: Dark and bright
+    light: {bg: "#FFFBEB", surface: "#FFFFFF", sunk: "#F5F0DC", border: "#DEDCCF", text: "#1F1F1F", muted: "#6C664B", nav: "#282A36", nav_ink: "#F8F8F2", accent: "#644AC9", accent_ink: "#FFFFFF", link: "#A3144D"}
+    dark:  {bg: "#282A36", surface: "#343746", sunk: "#21222C", border: "#44475A", text: "#F8F8F2", muted: "#A9B4D6", nav: "#191A21", nav_ink: "#F8F8F2", accent: "#BD93F9", accent_ink: "#21222C", link: "#8BE9FD"}
+  - id: tokyonight
+    label: Tokyo Night
+    group: Dark and bright
+    light: {bg: "#E1E2E7", surface: "#F0F1F5", sunk: "#D0D5E3", border: "#C4C8DA", text: "#343B58", muted: "#6172B0", nav: "#343B58", nav_ink: "#E1E2E7", accent: "#2E7DE9", accent_ink: "#FFFFFF", link: "#9854F1"}
+    dark:  {bg: "#1A1B26", surface: "#24283B", sunk: "#16161E", border: "#3B4261", text: "#C0CAF5", muted: "#9AA5CE", nav: "#16161E", nav_ink: "#C0CAF5", accent: "#7AA2F7", accent_ink: "#16161E", link: "#BB9AF7"}
+  - id: monokai
+    label: Monokai
+    group: Dark and bright
+    light: {bg: "#FAFAF5", surface: "#FFFFFF", sunk: "#F0EFE6", border: "#DDDCCF", text: "#272822", muted: "#75715E", nav: "#272822", nav_ink: "#F8F8F2", accent: "#C4165A", accent_ink: "#FFFFFF", link: "#6F42C1"}
+    dark:  {bg: "#272822", surface: "#33342C", sunk: "#1E1F1A", border: "#49483E", text: "#F8F8F2", muted: "#B3B09F", nav: "#1E1F1A", nav_ink: "#F8F8F2", accent: "#A6E22E", accent_ink: "#1E1F1A", link: "#66D9EF"}
+  - id: synthwave
+    label: Synthwave
+    group: Dark and bright
+    light: {bg: "#F7F3FA", surface: "#FFFFFF", sunk: "#EDE6F3", border: "#DCD0E6", text: "#262335", muted: "#6B6185", nav: "#262335", nav_ink: "#FFFFFF", accent: "#C2379A", accent_ink: "#FFFFFF", link: "#0E8C8A"}
+    dark:  {bg: "#262335", surface: "#2F2B44", sunk: "#1E1A2B", border: "#463F66", text: "#FFFFFF", muted: "#B8B4D6", nav: "#1A1626", nav_ink: "#FFFFFF", accent: "#FF7EDB", accent_ink: "#1A1626", link: "#36F9F6"}
+
+  - id: lavender
+    label: Lavender
+    group: Pheno
+    light: {bg: "#F7F6F3", surface: "#FFFFFF", sunk: "#EFEDE8", border: "#E3E0DA", text: "#1B1D1F", muted: "#4E5257", nav: "#5B3F8F", nav_ink: "#FFFFFF", accent: "#5B3F8F", accent_ink: "#FFFFFF", link: "#38548F"}
+    dark:  {bg: "#111315", surface: "#181B1E", sunk: "#0C0E10", border: "#2A2E33", text: "#ECEAE6", muted: "#B4B0AA", nav: "#3C2962", nav_ink: "#FFFFFF", accent: "#C3AEF0", accent_ink: "#1C1230", link: "#A6BDF0"}
+  - id: pink
+    label: Pink
+    group: Pheno
+    light: {bg: "#F7F6F3", surface: "#FFFFFF", sunk: "#EFEDE8", border: "#E3E0DA", text: "#1B1D1F", muted: "#4E5257", nav: "#AD2361", nav_ink: "#FFFFFF", accent: "#AD2361", accent_ink: "#FFFFFF", link: "#7A3274"}
+    dark:  {bg: "#111315", surface: "#181B1E", sunk: "#0C0E10", border: "#2A2E33", text: "#ECEAE6", muted: "#B4B0AA", nav: "#6E1740", nav_ink: "#FFFFFF", accent: "#F59CC2", accent_ink: "#2A0F1C", link: "#E2A7DC"}
+  - id: teal
+    label: Teal
+    group: Pheno
+    light: {bg: "#F7F6F3", surface: "#FFFFFF", sunk: "#EFEDE8", border: "#E3E0DA", text: "#1B1D1F", muted: "#4E5257", nav: "#0D6B66", nav_ink: "#FFFFFF", accent: "#0D6B66", accent_ink: "#FFFFFF", link: "#2E5D80"}
+    dark:  {bg: "#111315", surface: "#181B1E", sunk: "#0C0E10", border: "#2A2E33", text: "#ECEAE6", muted: "#B4B0AA", nav: "#084744", nav_ink: "#FFFFFF", accent: "#72D8CE", accent_ink: "#062825", link: "#94C4E4"}
+  - id: gold
+    label: Gold
+    group: Pheno
+    light: {bg: "#F7F6F3", surface: "#FFFFFF", sunk: "#EFEDE8", border: "#E3E0DA", text: "#1B1D1F", muted: "#4E5257", nav: "#8A5D00", nav_ink: "#FFFFFF", accent: "#8A5D00", accent_ink: "#FFFFFF", link: "#2C4F8A"}
+    dark:  {bg: "#111315", surface: "#181B1E", sunk: "#0C0E10", border: "#2A2E33", text: "#ECEAE6", muted: "#B4B0AA", nav: "#5C3E00", nav_ink: "#FFFFFF", accent: "#F2C14E", accent_ink: "#2B1D00", link: "#A9C1F0"}
+  - id: contrast
+    label: Contrast
+    group: Pheno
+    light: {bg: "#FFFFFF", surface: "#FFFFFF", sunk: "#F2F2F2", border: "#000000", text: "#000000", muted: "#1F1F1F", nav: "#000000", nav_ink: "#FFFFFF", accent: "#0B3D91", accent_ink: "#FFFFFF", link: "#0B3D91"}
+    dark:  {bg: "#000000", surface: "#000000", sunk: "#111111", border: "#FFFFFF", text: "#FFFFFF", muted: "#E0E0E0", nav: "#000000", nav_ink: "#FFFFFF", accent: "#8AB4FF", accent_ink: "#000000", link: "#8AB4FF"}

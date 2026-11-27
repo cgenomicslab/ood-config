@@ -1,0 +1,50 @@
+---
+# The form users fill in to start JupyterLab.
+# Site-specific values (cluster name, software paths) are marked SITE.
+
+# SITE: must match a file in /etc/ood/config/clusters.d/
+cluster: "cglab2"
+
+attributes:
+  environment:
+    label: "Software"
+    widget: select
+    help: |
+      **Lab environment**: the shared installation, the same for everyone.
+      **Container**: a fixed image, identical on every machine.
+      **My own**: a conda environment you created yourself; it must contain `jupyterlab`.
+    options:
+      - [ "Lab environment", "shared", data-hide-own-env-path: true ]
+      - [ "Container", "container", data-hide-own-env-path: true ]
+      - [ "My own conda environment", "own" ]
+  own_env_path:
+    label: "Path to your conda environment"
+    widget: text_field
+    value: "~/miniforge3/envs/myenv"
+    help: "The environment's folder, the one that contains `bin/jupyter-lab`."
+  bc_num_hours:
+    label: "Hours"
+    value: 1
+    min: 1
+    max: 4
+    help: "The session closes after this many hours. Maximum 4."
+  cores:
+    label: "CPUs"
+    widget: number_field
+    value: 1
+    min: 1
+    max: 8
+  memory_gb:
+    label: "Memory (GB)"
+    widget: number_field
+    value: 2
+    min: 1
+    max: 6
+    help: "The session is stopped if it uses more than this."
+
+form:
+  - environment
+  - own_env_path
+  - bc_num_hours
+  - cores
+  - memory_gb

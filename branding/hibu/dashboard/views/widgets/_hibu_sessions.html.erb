@@ -1,0 +1,55 @@
+<%# Compact list of the user's interactive sessions (Jupyter, RStudio, Desktop) on the landing
+    page: one line each with state, time used and time left. Connecting, cancelling and details
+    are on the portal's own sessions page, which every line links to. %>
+<%-
+  max_shown = 5
+  sessions  = BatchConnect::Session.all.reject(&:completed?)
+-%>
+<div class="card mb-4 hibu-card">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span>My sessions</span>
+    <%= link_to 'Open sessions page', batch_connect_sessions_path, class: 'hibu-card-link' %>
+  </div>
+  <%- if sessions.empty? -%>
+    <div class="card-body">
+      <p class="text-muted mb-0">No session is running. Start one from the buttons above.</p>
+    </div>
+  <%- else -%>
+    <div class="list-group list-group-flush hibu-sessions">
+      <%- sessions.first(max_shown).each do |session| -%>
+        <%-
+          state   = status(session)
+          info    = session.info
+          limit   = info.wallclock_limit
+          used    = info.wallclock_time
+          left    = minutes_remaining(session)
+          detail  = if state == 'Running' && left
+                      left >= 60 ? "#{left / 60} h #{left % 60} min left" : "#{left} min left"
+                    elsif state == 'Queued'
+                      'waiting to start'
+                    else
+                      state.downcase
+                    end
+        -%>
+        <%= link_to batch_connect_sessions_path(anchor: "id_#{session.id}"),
+                    class: 'list-group-item list-group-item-action hibu-session',
+                    'data-state': state.downcase do %>
+          <span class="hibu-dot" aria-hidden="true"></span>
+          <span class="hibu-session-name"><%= session.title %></span>
+          <span class="hibu-session-state"><%= state %></span>
+          <%- if state == 'Running' && limit && used && limit.positive? -%>
+            <progress class="hibu-session-time" max="<%= limit %>" value="<%= [used, limit].min %>"><%= detail %></progress>
+          <%- else -%>
+            <span class="hibu-session-time"></span>
+          <%- end -%>
+          <span class="hibu-session-detail"><%= detail %></span>
+        <% end %>
+      <%- end -%>
+    </div>
+    <%- if sessions.length > max_shown -%>
+      <div class="card-footer">
+        <%= link_to "and #{sessions.length - max_shown} more", batch_connect_sessions_path %>
+      </div>
+    <%- end -%>
+  <%- end -%>
+</div>

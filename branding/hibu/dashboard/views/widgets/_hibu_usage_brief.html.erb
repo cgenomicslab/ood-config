@@ -1,0 +1,36 @@
+<%# Usage summary card on the landing page: your last 30 days and your group's share.
+    The full report is the Usage page. %>
+<%-
+  days   = HibuUsage::DEFAULT_PERIOD
+  mine   = HibuUsage.accounting? ? HibuUsage.my_usage(days) : nil
+  groups = mine ? (HibuUsage.group_totals(days) || []) : []
+  my_groups = HibuUsage.slurm_accounts
+  my_rows = groups.select { |row| my_groups.include?(row[:account]) }
+-%>
+<div class="card mb-4 hibu-card">
+  <div class="card-header">Usage · <%= HibuUsage::PERIODS[days].downcase %></div>
+  <div class="card-body">
+    <%- if mine.nil? -%>
+      <p class="text-muted mb-0">Usage records are not available.</p>
+    <%- else -%>
+      <div class="hibu-figures">
+        <div><span class="hibu-figure"><%= HibuUsage.hours(mine[:core_hours]) %></span><span class="hibu-figure-label">my core-hours</span></div>
+        <div><span class="hibu-figure"><%= mine[:jobs] %></span><span class="hibu-figure-label">my jobs</span></div>
+      </div>
+      <%- my_rows.each do |row| -%>
+        <div class="hibu-share hibu-share-brief mt-3">
+          <div class="d-flex justify-content-between">
+            <span>Group <%= row[:account] %></span>
+            <span class="text-muted"><%= HibuUsage.hours(row[:core_hours]) %> core-hours</span>
+          </div>
+          <progress max="100" value="<%= (row[:share] * 100).round %>"><%= (row[:share] * 100).round %>%</progress>
+          <span><%= (row[:share] * 100).round %>%</span>
+        </div>
+        <div class="text-muted small">share of all groups</div>
+      <%- end -%>
+    <%- end -%>
+  </div>
+  <div class="card-footer">
+    <%= link_to 'Full report: mine and per group', custom_pages_path(page_code: 'usage') %>
+  </div>
+</div>

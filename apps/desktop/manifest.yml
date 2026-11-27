@@ -1,0 +1,8 @@
+---
+name: Desktop
+icon: fa://desktop
+category: Interactive Apps
+subcategory: Desktops
+role: batch_connect
+description: |
+  A Linux desktop in your browser, running as a job on the cluster.

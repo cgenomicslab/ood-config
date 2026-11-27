@@ -1,0 +1,9 @@
+---
+# How the form becomes a Slurm job.
+batch_connect:
+  template: "vnc"
+script:
+  native:
+    - "--nodes=1"
+    - "--cpus-per-task=<%= cores.blank? ? 2 : cores.to_i %>"
+    - "--mem=<%= memory_gb.blank? ? 2 : memory_gb.to_i %>G"

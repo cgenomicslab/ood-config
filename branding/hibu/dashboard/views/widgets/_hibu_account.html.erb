@@ -1,0 +1,34 @@
+<%# "My account" card, top right of the landing page. It leads with status: what the user has
+    running and waiting right now. Identity and folders come second. %>
+<%-
+  info     = HibuUsage.account
+  queue    = HibuUsage.queue
+  sessions = BatchConnect::Session.all.reject(&:completed?).length
+-%>
+<div class="card mb-4 hibu-card">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span>My account</span>
+    <span class="hibu-card-note"><%= info[:username] %><%= " · #{info[:slurm_accounts].join(', ')}" if info[:slurm_accounts].any? %></span>
+  </div>
+  <div class="card-body">
+    <%- if queue -%>
+      <div class="hibu-figures hibu-status" data-busy="<%= (queue[:running] + queue[:pending]).positive? %>">
+        <%= link_to active_jobs_path, class: 'hibu-figure-link' do %>
+          <span class="hibu-figure"><%= queue[:running] %></span><span class="hibu-figure-label">jobs running</span>
+        <% end %>
+        <%= link_to active_jobs_path, class: 'hibu-figure-link' do %>
+          <span class="hibu-figure"><%= queue[:pending] %></span><span class="hibu-figure-label">jobs waiting</span>
+        <% end %>
+        <%= link_to batch_connect_sessions_path, class: 'hibu-figure-link' do %>
+          <span class="hibu-figure"><%= sessions %></span><span class="hibu-figure-label">sessions</span>
+        <% end %>
+      </div>
+    <%- else -%>
+      <p class="text-muted mb-0">The scheduler did not answer, so your jobs cannot be shown.</p>
+    <%- end -%>
+  </div>
+  <div class="card-footer d-flex flex-wrap justify-content-between gap-2">
+    <span><%= info[:full_name].presence || info[:username] %></span>
+    <%= link_to 'Home folder', files_path(fs: 'fs', filepath: info[:home]) %>
+  </div>
+</div>

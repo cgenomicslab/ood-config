@@ -1,0 +1,11 @@
+# Sourced by the job before RStudio starts. It must set $port and $password,
+# which the portal uses to connect the browser to the session. $host is already set.
+
+# RStudio's login form needs this token.
+csrf_token=<%= SecureRandom.uuid %>
+
+port=$(find_port)
+
+# One-time password for this session, checked by bin/auth.
+password="$(create_passwd 16)"
+export RSTUDIO_PASSWORD="${password}"

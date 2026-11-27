@@ -1,0 +1,7 @@
+---
+name: Jupyter
+category: Interactive Apps
+subcategory: Notebooks
+role: batch_connect
+description: |
+  JupyterLab in your browser, running as a job on the cluster.

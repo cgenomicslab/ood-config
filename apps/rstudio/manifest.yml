@@ -1,0 +1,8 @@
+---
+name: RStudio
+icon: fa://registered
+category: Interactive Apps
+subcategory: Notebooks
+role: batch_connect
+description: |
+  RStudio in your browser, running as a job on the cluster.

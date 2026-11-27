@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# The job itself: start RStudio Server from a container image.
+# Site-specific paths are marked SITE.
+
+# SITE: container image (rocker/rstudio), and the data folders to make visible inside it
+IMAGE=/data/nfs.P8/shared/containers/rocker-rstudio-4.sif
+DATA_BIND=/data
+
+WORKING_DIR="<%= session.staged_root %>"
+
+if [[ ! -r "$IMAGE" ]]; then
+  echo "ERROR: the RStudio image is not installed ($IMAGE not found)."
+  exit 1
+fi
+
+# RStudio Server expects to write to a few system folders. Give it private ones in the
+# session folder, since the image itself is read-only.
+mkdir -p "$WORKING_DIR"/{run,tmp,lib,logs}
+
+cat > "$WORKING_DIR/database.conf" << EOL
+provider=sqlite
+directory=/var/lib/rstudio-server
+EOL
+
+cat > "$WORKING_DIR/logging.conf" << EOL
+[*]
+log-level=warn
+logger-type=file
+log-dir=$WORKING_DIR/logs
+EOL
+
+# Wrapper for each R session: packages the user installs go to a folder in their home that is
+# specific to this image's R version, so they do not mix with packages built for another R.
+cat > "$WORKING_DIR/rsession.sh" << 'EOL'
+#!/usr/bin/env bash
+R_VER="$(R --version | sed -n '1s/^R version \([0-9]*\.[0-9]*\).*/\1/p')"
+export R_LIBS_USER="${HOME}/R/rocker-rstudio/${R_VER}"
+mkdir -p "$R_LIBS_USER"
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
+exec /usr/lib/rstudio-server/bin/rsession "${@}"
+EOL
+chmod 700 "$WORKING_DIR/rsession.sh"
+
+cd "${HOME}"
+echo "Starting RStudio Server on port ${port} at $(date)"
+
+# Only these variables are passed into the container (--cleanenv drops the rest).
+export APPTAINERENV_USER="$USER"
+export APPTAINERENV_RSTUDIO_PASSWORD="$RSTUDIO_PASSWORD"
+export APPTAINERENV_SLURM_CPUS_PER_TASK="${SLURM_CPUS_PER_TASK:-1}"
+
+set -x
+exec apptainer exec --cleanenv \
+  --bind "$WORKING_DIR/run:/run" \
+  --bind "$WORKING_DIR/tmp:/tmp" \
+  --bind "$WORKING_DIR/lib:/var/lib/rstudio-server" \
+  --bind "$WORKING_DIR/database.conf:/etc/rstudio/database.conf" \
+  --bind "$WORKING_DIR/logging.conf:/etc/rstudio/logging.conf" \
+  --bind "$DATA_BIND" \
+  "$IMAGE" \
+  /usr/lib/rstudio-server/bin/rserver \
+    --www-port "${port}" \
+    --server-daemonize 0 \
+    --server-user "$USER" \
+    --auth-none 0 \
+    --auth-pam-helper-path "$WORKING_DIR/bin/auth" \
+    --auth-encrypt-password 0 \
+    --auth-timeout-minutes 0 \
+    --rsession-path "$WORKING_DIR/rsession.sh"

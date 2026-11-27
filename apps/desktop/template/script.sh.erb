@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# The job itself: start an XFCE desktop inside the VNC display the portal has already created.
+#
+# The desktop is kept separate from any other desktop session the same user has, for example a
+# normal login at the screen of this machine:
+#   - its own message bus and runtime folder, so its programs never talk to the other session
+#   - its own settings folders, so the user's normal desktop settings are never read or changed
+# Without this, the two sessions share one bus and one set of config files and break each other.
+
+cd "${HOME}"
+export SHELL="$(getent passwd "$USER" | cut -d: -f7)"
+
+# Forget everything inherited from another session.
+unset DBUS_SESSION_BUS_ADDRESS WAYLAND_DISPLAY SESSION_MANAGER DESKTOP_SESSION GDMSESSION
+unset XDG_SESSION_ID XDG_SESSION_CLASS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_MENU_PREFIX
+unset GNOME_SETUP_DISPLAY GNOME_DESKTOP_SESSION_ID GTK_MODULES
+
+# Private runtime folder (sockets), removed when the job ends.
+XDG_RUNTIME_DIR="$(mktemp -d "/tmp/ood-desktop-${USER}.XXXXXX")"
+chmod 700 "$XDG_RUNTIME_DIR"
+export XDG_RUNTIME_DIR
+trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+
+# Private settings and cache, kept between sessions.
+export XDG_CONFIG_HOME="${HOME}/.config/ondemand-desktop"
+export XDG_CACHE_HOME="${HOME}/.cache/ondemand-desktop"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+
+export XDG_SESSION_TYPE=x11
+export XDG_CURRENT_DESKTOP=XFCE
+export XDG_MENU_PREFIX=xfce-
+
+# Programs that the system starts with every desktop login (network applet, update notifier,
+# screen locker, file indexer, GNOME services, ...) make no sense in a remote desktop job.
+# Switch them all off for this desktop, except XFCE's own settings service.
+AUTOSTART="$XDG_CONFIG_HOME/autostart"
+mkdir -p "$AUTOSTART"
+for f in /etc/xdg/autostart/*.desktop; do
+  name="$(basename "$f")"
+  [[ "$name" == "xfsettingsd.desktop" ]] && continue
+  printf '[Desktop Entry]\nHidden=true\n' > "$AUTOSTART/$name"
+done
+
+# Default panel layout, so XFCE does not ask on first start.
+PANEL_CONFIG="$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml"
+if [[ ! -e "$PANEL_CONFIG" && -r /etc/xdg/xfce4/panel/default.xml ]]; then
+  mkdir -p "$(dirname "$PANEL_CONFIG")"
+  cp /etc/xdg/xfce4/panel/default.xml "$PANEL_CONFIG"
+fi
+
+# Start programs with the system's own PATH first, not a conda or home PATH, which can
+# supply mismatched helper programs.
+SAFE_PATH=$(echo -n "$PATH" | tr : '\0' | grep -zvE ^"$HOME"'($|/)' | tr '\0' : | head -c -1)
+
+echo "Starting XFCE desktop on display ${DISPLAY} at $(date)"
+PATH="$SAFE_PATH" dbus-run-session -- bash "<%= session.staged_root.join("xfce-session.sh") %>"
+echo "Desktop ended with status $? at $(date)"
