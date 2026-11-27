@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# The job itself: start code-server (VS Code for the browser) in the chosen project folder.
+<%-
+  require "shellwords"
+  chosen = context.working_dir.to_s.strip
+-%>
+
+WORKING_DIR=<%= chosen.empty? ? '"$HOME"' : Shellwords.escape(chosen) %>
+WORKING_DIR="${WORKING_DIR/#\~/$HOME}"
+if [[ -f "$WORKING_DIR" ]]; then
+  WORKING_DIR="$(dirname "$WORKING_DIR")"
+elif [[ ! -d "$WORKING_DIR" ]]; then
+  echo "Folder '$WORKING_DIR' does not exist; opening the home folder instead."
+  WORKING_DIR="$HOME"
+fi
+
+if ! command -v code-server > /dev/null 2>&1; then
+  echo "ERROR: code-server is not installed on this machine."
+  exit 1
+fi
+
+cd "$WORKING_DIR"
+echo "Starting VS Code in $WORKING_DIR on port ${port} at $(date)"
+
+# Settings and extensions are kept in ~/.local/share/code-server, between sessions.
+# Programs started from VS Code's terminal run inside this job, within its CPUs and memory.
+set -x
+exec code-server \
+  --auth password \
+  --bind-addr "0.0.0.0:${port}" \
+  --disable-telemetry \
+  --disable-update-check \
+  --ignore-last-opened \
+  "$WORKING_DIR"

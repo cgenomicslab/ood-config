@@ -16,6 +16,7 @@ disable_dashboard_welcome_message: true
 pinned_apps:
   - sys/jupyter
   - sys/rstudio
+  - sys/vscode
   - sys/desktop
   - sys/files
   - sys/activejobs

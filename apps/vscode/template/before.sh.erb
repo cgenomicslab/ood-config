@@ -1,0 +1,8 @@
+# Sourced by the job before VS Code starts. It must set $port and $password,
+# which the portal uses to connect the browser to the session. $host is already set.
+
+port=$(find_port)
+
+# One-time password for this session. code-server reads it from $PASSWORD.
+password="$(create_passwd 24)"
+export PASSWORD="${password}"

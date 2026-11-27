@@ -1,0 +1,8 @@
+---
+name: VS Code
+icon: fa://code
+category: Interactive Apps
+subcategory: Editors
+role: batch_connect
+description: |
+  The VS Code editor with a terminal, in your browser, running as a job on the cluster.

@@ -24,7 +24,9 @@
   <%- else -%>
     <p class="text-muted">
       One core-hour is one CPU reserved for one hour, whether or not the job kept it busy.
-      Numbers are refreshed every few minutes.
+      Efficiency compares what finished jobs used with what they reserved: CPU time kept busy, and
+      peak memory. Interactive sessions sit idle much of the time, so a low CPU figure is normal
+      for them. Numbers are refreshed every few minutes.
     </p>
 
     <div class="row">
@@ -35,6 +37,22 @@
             <div class="hibu-figures">
               <div><span class="hibu-figure"><%= HibuUsage.hours(mine[:core_hours]) %></span><span class="hibu-figure-label">core-hours</span></div>
               <div><span class="hibu-figure"><%= mine[:jobs] %></span><span class="hibu-figure-label">jobs</span></div>
+            </div>
+            <%- eff = mine[:efficiency] -%>
+            <div class="hibu-efficiency mt-3">
+              <%- [['CPU used', eff[:cpu]], ['Memory used', eff[:mem]]].each do |label, value| -%>
+                <div class="hibu-share">
+                  <div class="d-flex justify-content-between">
+                    <span><%= label %></span>
+                    <span class="text-muted"><%= value.nil? ? 'no figure yet' : 'of what was reserved' %></span>
+                  </div>
+                  <%- unless value.nil? -%>
+                    <progress max="100" value="<%= HibuUsage.percent(value) %>"><%= HibuUsage.percent(value) %>%</progress>
+                    <span><%= HibuUsage.percent(value) %>%</span>
+                  <%- end -%>
+                </div>
+              <%- end -%>
+              <div class="text-muted small">over <%= eff[:jobs] %> finished <%= eff[:jobs] == 1 ? 'job' : 'jobs' %> with usage figures</div>
             </div>
             <%- if mine[:by_state].any? -%>
               <table class="table table-sm mt-3 mb-0">
@@ -59,7 +77,7 @@
             <%- else -%>
               <table class="table table-sm mb-0 hibu-groups">
                 <thead>
-                  <tr><th>Group</th><th class="text-end">Jobs</th><th class="text-end">Core-hours</th><th>Share</th></tr>
+                  <tr><th>Group</th><th class="text-end">Jobs</th><th class="text-end">Core-hours</th><th>Share</th><th class="text-end">CPU used</th><th class="text-end">Memory used</th></tr>
                 </thead>
                 <tbody>
                   <%- groups.each do |row| -%>
@@ -71,6 +89,8 @@
                         <progress max="100" value="<%= (row[:share] * 100).round %>"><%= (row[:share] * 100).round %>%</progress>
                         <span><%= (row[:share] * 100).round %>%</span>
                       </td>
+                      <td class="text-end"><%= row[:efficiency][:cpu].nil? ? '–' : "#{HibuUsage.percent(row[:efficiency][:cpu])}%" %></td>
+                      <td class="text-end"><%= row[:efficiency][:mem].nil? ? '–' : "#{HibuUsage.percent(row[:efficiency][:mem])}%" %></td>
                     </tr>
                   <%- end -%>
                 </tbody>
@@ -89,7 +109,7 @@
         <%- else -%>
           <table class="table table-sm mb-0">
             <thead>
-              <tr><th>Job</th><th>Name</th><th>Started</th><th>Outcome</th><th class="text-end">CPUs</th><th class="text-end">Ran for</th><th class="text-end">Core-hours</th></tr>
+              <tr><th>Job</th><th>Name</th><th>Started</th><th>Outcome</th><th class="text-end">CPUs</th><th class="text-end">Ran for</th><th class="text-end">Core-hours</th><th class="text-end">CPU used</th><th class="text-end">Memory used</th></tr>
             </thead>
             <tbody>
               <%- mine[:recent].each do |job| -%>
@@ -101,6 +121,8 @@
                   <td class="text-end"><%= job.cpus %></td>
                   <td class="text-end"><%= HibuUsage.duration(job.seconds) %></td>
                   <td class="text-end"><%= HibuUsage.hours(job.cpu_seconds / 3600.0) %></td>
+                  <td class="text-end"><%= job.cpu_efficiency.nil? ? '–' : "#{HibuUsage.percent(job.cpu_efficiency)}%" %></td>
+                  <td class="text-end"><%= job.mem_efficiency.nil? ? '–' : "#{HibuUsage.percent(job.mem_efficiency)}%" %></td>
                 </tr>
               <%- end -%>
             </tbody>

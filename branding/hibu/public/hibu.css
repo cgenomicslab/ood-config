@@ -336,3 +336,7 @@ progress.hibu-session-time::-moz-progress-bar { background: var(--h-accent); }
 #system-status .progress { height: 0.5rem; margin: 0.2rem 0; }
 #system-status .table { font-size: 0.875rem; }
 #system-status .table th, #system-status .table td { padding: 0.25rem 0.5rem; }
+
+/* Usage page: the two efficiency bars under "My usage" */
+.hibu-efficiency .hibu-share { white-space: normal; min-width: 0; margin-bottom: 0.6rem; }
+.hibu-efficiency .hibu-share progress { width: calc(100% - 3.2rem); }

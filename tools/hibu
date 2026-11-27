@@ -1,0 +1,514 @@
+#!/usr/bin/env python3
+"""hibu: use the cluster from a terminal or from an AI agent.
+
+One small program, two ways in:
+
+    hibu submit ... / status / log / cancel / queue / limits / usage / rules
+        ordinary commands, for people and for any agent that can run shell commands
+
+    hibu setup
+        connect it to the agent programs you use, once per user
+
+    hibu mcp
+        the same functions offered over the Model Context Protocol on standard input/output,
+        for agents that load tools that way (Claude Code, Codex and others)
+
+It knows nothing about any AI provider and holds no keys. It runs as the user who starts it and
+calls Slurm's own commands, so it can do exactly what that user could do in a terminal, and no
+more. Site limits for jobs submitted through it are read from a small config file.
+
+Needs only Python 3 and the Slurm command-line tools.
+"""
+import argparse
+import configparser
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VERSION = "0.1.0"
+HERE = Path(__file__).resolve().parent
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "hibu"
+JOBS_FILE = STATE_DIR / "jobs.json"
+# Jobs submitted through this tool get this prefix in their Slurm job name, so they can be told
+# apart from jobs submitted by hand or by the portal.
+NAME_PREFIX = "hibu-"
+
+DEFAULTS = {
+    "max_cpus": "4", "max_mem_gb": "4", "max_hours": "4",
+    "default_cpus": "1", "default_mem_gb": "1", "default_hours": "1",
+    "partition": "", "slurm_bin": "/usr/bin",
+}
+
+
+class HibuError(Exception):
+    """An error to show to the user or agent as it is."""
+
+
+# ---- Site configuration -------------------------------------------------------------------------
+
+def site_dir():
+    """Folder with this machine's settings: $HIBU_SITE_DIR, /etc/hibu, or sites/<host>/agents
+    in the repository this file is part of."""
+    candidates = [os.environ.get("HIBU_SITE_DIR"), "/etc/hibu",
+                  HERE.parent / "sites" / socket.gethostname().split(".")[0] / "agents"]
+    for c in candidates:
+        if c and Path(c).is_dir():
+            return Path(c)
+    return None
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    d = site_dir()
+    if d and (d / "limits.conf").is_file():
+        parser = configparser.ConfigParser()
+        parser.read(d / "limits.conf")
+        if parser.has_section("jobs"):
+            cfg.update(parser["jobs"])
+    return cfg
+
+
+def rules_text():
+    d = site_dir()
+    if d and (d / "rules.md").is_file():
+        return (d / "rules.md").read_text()
+    return "No site rules are installed for this machine."
+
+
+# ---- Slurm --------------------------------------------------------------------------------------
+
+def slurm(command, *args, stdin=None):
+    """Run a Slurm command; return its standard output, or raise HibuError with its message."""
+    path = Path(load_config()["slurm_bin"]) / command
+    try:
+        done = subprocess.run([str(path), *args], input=stdin, capture_output=True, text=True, timeout=60)
+    except FileNotFoundError:
+        raise HibuError(f"{command} was not found in {path.parent}; is Slurm installed here?")
+    except subprocess.TimeoutExpired:
+        raise HibuError(f"{command} did not answer within 60 seconds.")
+    if done.returncode != 0:
+        raise HibuError((done.stderr or done.stdout).strip() or f"{command} failed.")
+    return done.stdout
+
+
+def load_jobs():
+    try:
+        return json.loads(JOBS_FILE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def remember_job(job_id, record):
+    jobs = load_jobs()
+    jobs[str(job_id)] = record
+    # Keep the file small: only the 500 most recent submissions.
+    for old in sorted(jobs, key=lambda k: jobs[k].get("submitted", 0))[:-500]:
+        del jobs[old]
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = JOBS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(jobs, indent=1))
+    tmp.replace(JOBS_FILE)
+
+
+def check_job_id(job_id):
+    job_id = str(job_id).strip()
+    if not re.fullmatch(r"\d+(_\d+)?", job_id):
+        raise HibuError(f"'{job_id}' is not a job id. Job ids are numbers, as printed by submit.")
+    return job_id
+
+
+# ---- The functions ------------------------------------------------------------------------------
+
+def limits():
+    """What a job submitted through this tool may ask for, and what the cluster offers."""
+    cfg = load_config()
+    partitions = []
+    for line in slurm("sinfo", "-h", "-o", "%P|%a|%l|%D|%c|%m").splitlines():
+        name, avail, timelimit, nodes, cpus, mem_mb = line.split("|")
+        partitions.append({"partition": name.rstrip("*"), "default": name.endswith("*"), "state": avail,
+                           "time_limit": timelimit, "nodes": int(nodes), "cpus_per_node": cpus,
+                           "memory_mb_per_node": mem_mb})
+    return {
+        "per_job_maximum": {"cpus": int(cfg["max_cpus"]), "mem_gb": int(cfg["max_mem_gb"]), "hours": int(cfg["max_hours"])},
+        "per_job_default": {"cpus": int(cfg["default_cpus"]), "mem_gb": int(cfg["default_mem_gb"]), "hours": int(cfg["default_hours"])},
+        "partitions": partitions,
+    }
+
+
+def submit(command=None, script=None, name="job", cpus=None, mem_gb=None, hours=None,
+           workdir=None, partition=None):
+    """Submit one batch job. Give either a shell command or the path of a script."""
+    cfg = load_config()
+    if bool(command) == bool(script):
+        raise HibuError("Give exactly one of: a command to run, or the path of a script.")
+    cpus = int(cpus if cpus is not None else cfg["default_cpus"])
+    mem_gb = int(mem_gb if mem_gb is not None else cfg["default_mem_gb"])
+    hours = float(hours if hours is not None else cfg["default_hours"])
+    for label, value, top in (("cpus", cpus, int(cfg["max_cpus"])), ("mem_gb", mem_gb, int(cfg["max_mem_gb"])),
+                              ("hours", hours, int(cfg["max_hours"]))):
+        if value <= 0:
+            raise HibuError(f"{label} must be more than 0.")
+        if value > top:
+            raise HibuError(f"{label}={value:g} is above the limit of {top} for jobs submitted through hibu. "
+                            f"Ask for less, or have the user submit a larger job themselves.")
+
+    workdir = Path(workdir or os.getcwd()).expanduser().resolve()
+    if not workdir.is_dir():
+        raise HibuError(f"The working folder {workdir} does not exist.")
+    clean = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(name)).strip("-")[:40] or "job"
+    log_dir = workdir / "slurm-logs"
+    log_dir.mkdir(exist_ok=True)
+    log_pattern = str(log_dir / f"{clean}-%j.out")
+
+    minutes = max(1, round(hours * 60))
+    args = ["--parsable", f"--job-name={NAME_PREFIX}{clean}", f"--cpus-per-task={cpus}", f"--mem={mem_gb * 1000}M",
+            f"--time={minutes}", "--nodes=1", f"--chdir={workdir}", f"--output={log_pattern}"]
+    part = partition or cfg["partition"]
+    if part:
+        args.append(f"--partition={part}")
+
+    if script:
+        script_path = Path(script).expanduser()
+        if not script_path.is_absolute():
+            script_path = workdir / script_path
+        if not script_path.is_file():
+            raise HibuError(f"The script {script_path} does not exist.")
+        out = slurm("sbatch", *args, str(script_path))
+        what = str(script_path)
+    else:
+        body = "#!/bin/bash\nset -euo pipefail\n" + command.rstrip("\n") + "\n"
+        out = slurm("sbatch", *args, stdin=body)
+        what = command
+
+    job_id = out.strip().split(";")[0]
+    log = log_pattern.replace("%j", job_id)
+    remember_job(job_id, {"name": clean, "what": what, "workdir": str(workdir), "log": log,
+                          "cpus": cpus, "mem_gb": mem_gb, "hours": hours, "submitted": int(time.time())})
+    return {"job_id": job_id, "name": NAME_PREFIX + clean, "log": log, "workdir": str(workdir),
+            "cpus": cpus, "mem_gb": mem_gb, "hours": hours,
+            "next": f"Check it with: hibu status {job_id}    Read its output with: hibu log {job_id}"}
+
+
+def _clock_seconds(text):
+    text = text.strip()
+    if not text:
+        return None
+    days, rest = text.split("-", 1) if "-" in text else ("0", text)
+    parts = [float(p) for p in rest.split(":")]
+    while len(parts) < 3:
+        parts.insert(0, 0.0)
+    return int(days) * 86400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+
+
+def _megabytes(text):
+    m = re.match(r"([\d.]+)([KMGT]?)", text.strip(), re.I)
+    if not m:
+        return None
+    value = float(m.group(1))
+    return {"K": value / 1024, "M": value, "G": value * 1024, "T": value * 1024 * 1024}.get(m.group(2).upper(), value / 1048576)
+
+
+def status(job_id=None):
+    """State of one job, or of all the user's jobs that are waiting or running."""
+    user = os.environ.get("USER") or os.getlogin()
+    if job_id is None:
+        rows = []
+        for line in slurm("squeue", "-h", "-u", user, "-o", "%i|%j|%T|%M|%l|%C|%m|%r").splitlines():
+            i, n, s, used, limit, cpus, mem, reason = line.split("|")
+            rows.append({"job_id": i, "name": n, "state": s, "run_time": used, "time_limit": limit,
+                         "cpus": cpus, "memory": mem, "waiting_because": reason if s == "PENDING" else None})
+        return {"jobs": rows, "note": None if rows else "No jobs are waiting or running."}
+
+    job_id = check_job_id(job_id)
+    fmt = "JobID,JobName,State,ExitCode,Elapsed,Timelimit,AllocCPUS,ReqMem,Start,End,CPUTimeRAW,TotalCPU,MaxRSS"
+    lines = [l.split("|") for l in slurm("sacct", "-n", "-P", "-j", job_id, f"--format={fmt}").splitlines()]
+    job = next((f for f in lines if "." not in f[0]), None)
+    if job is None:
+        # Not in the accounting records (yet); fall back to the live queue.
+        live = slurm("squeue", "-h", "-j", job_id, "-o", "%i|%j|%T|%M|%l|%r").strip()
+        if not live:
+            raise HibuError(f"Job {job_id} is not known to Slurm.")
+        i, n, s, used, limit, reason = live.split("|")
+        return {"job_id": i, "name": n, "state": s, "run_time": used, "time_limit": limit,
+                "waiting_because": reason if s == "PENDING" else None}
+    state = job[2].split()[0]
+    result = {"job_id": job[0], "name": job[1], "state": state, "exit_code": job[3], "run_time": job[4],
+              "time_limit": job[5], "cpus": job[6], "memory_reserved": job[7], "started": job[8], "ended": job[9],
+              "log": load_jobs().get(job_id, {}).get("log")}
+    if state not in ("RUNNING", "PENDING"):
+        reserved = float(job[10] or 0)
+        used = _clock_seconds(job[11])
+        peaks = [m for m in (_megabytes(f[12]) for f in lines if "." in f[0]) if m is not None]
+        req = _megabytes(job[7])
+        if peaks and used is not None and reserved > 0:
+            result["cpu_used_percent"] = min(100, round(100 * used / reserved))
+            if req:
+                result["peak_memory_mb"] = round(max(peaks), 1)
+                result["memory_used_percent"] = min(100, round(100 * max(peaks) / req))
+        if state == "OUT_OF_MEMORY":
+            result["hint"] = "The job used more memory than it reserved. Resubmit with a larger mem_gb."
+        elif state == "TIMEOUT":
+            result["hint"] = "The job ran past its time limit. Resubmit with more hours, or split the work."
+    return result
+
+
+def log(job_id, lines=60):
+    """The last lines of a job's output file."""
+    job_id = check_job_id(job_id)
+    path = load_jobs().get(job_id, {}).get("log")
+    if not path:
+        try:
+            shown = slurm("scontrol", "show", "job", job_id)
+            m = re.search(r"StdOut=(\S+)", shown)
+            path = m.group(1) if m else None
+        except HibuError:
+            path = None
+    if not path:
+        raise HibuError(f"The output file of job {job_id} is not known. It was not submitted through hibu, "
+                        f"and Slurm no longer remembers it.")
+    p = Path(path)
+    if not p.is_file():
+        return {"job_id": job_id, "log": path, "text": "", "note": "No output yet: the file does not exist."}
+    lines = max(1, min(int(lines), 1000))
+    with p.open("rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        size = fh.tell()
+        fh.seek(max(0, size - 200_000))
+        tail = fh.read().decode("utf-8", errors="replace").splitlines()[-lines:]
+    return {"job_id": job_id, "log": path, "size_bytes": size, "text": "\n".join(tail)}
+
+
+def cancel(job_id):
+    """Cancel one of the user's own jobs."""
+    job_id = check_job_id(job_id)
+    slurm("scancel", job_id)
+    return {"job_id": job_id, "cancelled": True}
+
+
+def queue():
+    """How busy the cluster is now: jobs running and waiting, CPUs in use, per partition."""
+    out = []
+    for line in slurm("sinfo", "-h", "-o", "%P|%C").splitlines():
+        name, cpus = line.split("|")
+        alloc, idle, other, total = (int(x) for x in cpus.split("/"))
+        out.append({"partition": name.rstrip("*"), "cpus_in_use": alloc, "cpus_free": idle, "cpus_total": total})
+    states = slurm("squeue", "-h", "-o", "%T").split()
+    return {"partitions": out, "jobs_running": states.count("RUNNING"), "jobs_waiting": states.count("PENDING")}
+
+
+def usage(days=30):
+    """The user's own usage over the last days: jobs and core-hours."""
+    days = max(1, min(int(days), 365))
+    user = os.environ.get("USER") or os.getlogin()
+    rows = [l.split("|") for l in slurm("sacct", "-n", "-P", "-X", "-u", user, "-S", f"now-{days}days", "-E", "now",
+                                       "--format=JobID,JobName,State,CPUTimeRAW").splitlines()]
+    by_state = {}
+    for f in rows:
+        by_state[f[2].split()[0]] = by_state.get(f[2].split()[0], 0) + 1
+    via_tool = [f for f in rows if f[1].startswith(NAME_PREFIX)]
+    return {"days": days, "jobs": len(rows), "core_hours": round(sum(int(f[3] or 0) for f in rows) / 3600, 2),
+            "jobs_by_outcome": by_state, "jobs_submitted_through_hibu": len(via_tool),
+            "core_hours_through_hibu": round(sum(int(f[3] or 0) for f in via_tool) / 3600, 2)}
+
+
+def rules():
+    """The rules of this cluster that an agent must follow."""
+    return {"rules": rules_text()}
+
+
+# How each agent program registers a tool server for the current user: its own command for it.
+# {hibu} is replaced by the path of this program.
+AGENTS = {
+    "claude": {"name": "Claude Code", "add": ["claude", "mcp", "add", "--scope", "user", "hibu", "--", "{hibu}", "mcp"],
+               "remove": ["claude", "mcp", "remove", "--scope", "user", "hibu"]},
+    "codex":  {"name": "Codex", "add": ["codex", "mcp", "add", "hibu", "--", "{hibu}", "mcp"],
+               "remove": ["codex", "mcp", "remove", "hibu"]},
+    "qwen":   {"name": "Qwen Code", "add": ["qwen", "mcp", "add", "--scope", "user", "hibu", "{hibu}", "mcp"],
+               "remove": ["qwen", "mcp", "remove", "--scope", "user", "hibu"]},
+}
+
+
+def setup(which="all"):
+    """Connect this tool to the agent programs installed here, for the current user. It runs each
+    agent's own "mcp add" command, which writes that agent's settings in the user's home."""
+    chosen = list(AGENTS) if which == "all" else [which]
+    installed = shutil.which("hibu")
+    me = installed if installed else str(Path(__file__).resolve())
+    report = []
+    for key in chosen:
+        agent = AGENTS[key]
+        if not shutil.which(agent["add"][0]):
+            report.append(f"{agent['name']}: not installed here, skipped")
+            continue
+        subprocess.run(agent["remove"], capture_output=True, text=True)      # replace an older entry
+        done = subprocess.run([part.replace("{hibu}", me) for part in agent["add"]], capture_output=True, text=True)
+        if done.returncode == 0:
+            report.append(f"{agent['name']}: connected ({me} mcp)")
+        else:
+            report.append(f"{agent['name']}: could not be connected: {(done.stderr or done.stdout).strip()}")
+    return report
+
+
+# name -> (function, description for agents, JSON schema of its arguments)
+TOOLS = {
+    "cluster_rules": (rules, "Read the rules of this cluster. Call this once before doing any work here.",
+                      {"type": "object", "properties": {}}),
+    "cluster_limits": (limits, "Show what a job may ask for (CPUs, memory, hours) and which partitions exist.",
+                       {"type": "object", "properties": {}}),
+    "cluster_queue": (queue, "Show how busy the cluster is now.", {"type": "object", "properties": {}}),
+    "job_submit": (submit, "Submit a batch job to the cluster. Use this for anything that takes more than a few "
+                           "seconds or more than a little memory; do not run such work directly. Returns the job id "
+                           "and the path of the output file.",
+                   {"type": "object", "properties": {
+                       "command": {"type": "string", "description": "Shell command(s) to run. Give this or script."},
+                       "script": {"type": "string", "description": "Path of a script to run. Give this or command."},
+                       "name": {"type": "string", "description": "Short name for the job."},
+                       "cpus": {"type": "integer", "description": "CPUs to reserve."},
+                       "mem_gb": {"type": "integer", "description": "Memory to reserve, in GB. The job is killed if it uses more."},
+                       "hours": {"type": "number", "description": "Time limit in hours. The job is killed when it is reached."},
+                       "workdir": {"type": "string", "description": "Folder to run in. Output goes to slurm-logs/ inside it."},
+                       "partition": {"type": "string", "description": "Partition, if not the default."}}}),
+    "job_status": (status, "State of one job (with CPU and memory actually used once it has finished), or, without "
+                           "a job id, all of the user's jobs that are waiting or running.",
+                   {"type": "object", "properties": {"job_id": {"type": "string"}}}),
+    "job_log": (log, "Read the last lines of a job's output.",
+                {"type": "object", "properties": {"job_id": {"type": "string"},
+                                                  "lines": {"type": "integer", "description": "How many lines, default 60."}},
+                 "required": ["job_id"]}),
+    "job_cancel": (cancel, "Cancel one of the user's jobs. Ask the user first unless you submitted the job "
+                           "yourself in this conversation.",
+                   {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}),
+    "my_usage": (usage, "The user's own usage over the last days: jobs and core-hours.",
+                 {"type": "object", "properties": {"days": {"type": "integer", "description": "Default 30."}}}),
+}
+
+
+# ---- Model Context Protocol server (JSON-RPC 2.0, one message per line, on stdin/stdout) --------
+
+MCP_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
+
+
+def mcp_reply(message_id, result=None, error=None):
+    body = {"jsonrpc": "2.0", "id": message_id}
+    if error is not None:
+        body["error"] = error
+    else:
+        body["result"] = result
+    sys.stdout.write(json.dumps(body, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def mcp_handle(msg):
+    method, message_id, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
+    if message_id is None:          # a notification: nothing to answer
+        return
+    if method == "initialize":
+        asked = params.get("protocolVersion")
+        mcp_reply(message_id, {
+            "protocolVersion": asked if asked in MCP_VERSIONS else MCP_VERSIONS[0],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "hibu", "version": VERSION},
+            "instructions": "Tools for working on this compute cluster through its job scheduler (Slurm). "
+                            "Rules of the cluster:\n\n" + rules_text(),
+        })
+    elif method == "ping":
+        mcp_reply(message_id, {})
+    elif method == "tools/list":
+        mcp_reply(message_id, {"tools": [{"name": n, "description": d, "inputSchema": s} for n, (_f, d, s) in TOOLS.items()]})
+    elif method == "tools/call":
+        name, arguments = params.get("name"), params.get("arguments") or {}
+        if name not in TOOLS:
+            mcp_reply(message_id, error={"code": -32602, "message": f"Unknown tool: {name}"})
+            return
+        try:
+            text, failed = json.dumps(TOOLS[name][0](**arguments), indent=1, ensure_ascii=False), False
+        except HibuError as e:
+            text, failed = str(e), True
+        except TypeError as e:
+            text, failed = f"Wrong arguments for {name}: {e}", True
+        mcp_reply(message_id, {"content": [{"type": "text", "text": text}], "isError": failed})
+    else:
+        mcp_reply(message_id, error={"code": -32601, "message": f"Method not found: {method}"})
+
+
+def mcp_serve():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            mcp_reply(None, error={"code": -32700, "message": "Parse error"})
+            continue
+        for one in (msg if isinstance(msg, list) else [msg]):
+            mcp_handle(one)
+
+
+# ---- Command line -------------------------------------------------------------------------------
+
+def main():
+    ap = argparse.ArgumentParser(prog="hibu", description="Use the cluster from a terminal or from an AI agent.")
+    ap.add_argument("--version", action="version", version=f"hibu {VERSION}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("submit", help="submit a batch job")
+    s.add_argument("command", nargs="?", help="shell command(s) to run, in quotes")
+    s.add_argument("--script", help="path of a script to run, in place of a command")
+    s.add_argument("--name", default="job")
+    s.add_argument("--cpus", type=int)
+    s.add_argument("--mem-gb", type=int, dest="mem_gb")
+    s.add_argument("--hours", type=float)
+    s.add_argument("--workdir")
+    s.add_argument("--partition")
+    s = sub.add_parser("status", help="state of one job, or of all your waiting and running jobs")
+    s.add_argument("job_id", nargs="?")
+    s = sub.add_parser("log", help="last lines of a job's output")
+    s.add_argument("job_id")
+    s.add_argument("--lines", type=int, default=60)
+    s = sub.add_parser("cancel", help="cancel one of your jobs")
+    s.add_argument("job_id")
+    sub.add_parser("queue", help="how busy the cluster is now")
+    sub.add_parser("limits", help="what a job may ask for, and the partitions")
+    s = sub.add_parser("usage", help="your usage over the last days")
+    s.add_argument("--days", type=int, default=30)
+    sub.add_parser("rules", help="the rules of this cluster for agents")
+    sub.add_parser("mcp", help="serve these functions to an agent over the Model Context Protocol")
+    s = sub.add_parser("setup", help="connect hibu to your agent programs (Claude Code, Codex, Qwen Code)")
+    s.add_argument("agent", nargs="?", default="all", choices=["all", *AGENTS])
+
+    a = ap.parse_args()
+    try:
+        if a.cmd == "mcp":
+            mcp_serve()
+            return 0
+        if a.cmd == "setup":
+            print("\n".join(setup(a.agent)))
+            return 0
+        if a.cmd == "rules":
+            print(rules_text())
+            return 0
+        if a.cmd == "log":
+            r = log(a.job_id, a.lines)
+            print(r["text"] if r["text"] else r.get("note", ""))
+            return 0
+        result = {
+            "submit": lambda: submit(a.command, a.script, a.name, a.cpus, a.mem_gb, a.hours, a.workdir, a.partition),
+            "status": lambda: status(a.job_id), "cancel": lambda: cancel(a.job_id),
+            "queue": queue, "limits": limits, "usage": lambda: usage(a.days),
+        }[a.cmd]()
+        print(json.dumps(result, indent=1, ensure_ascii=False))
+        return 0
+    except HibuError as e:
+        print(f"hibu: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

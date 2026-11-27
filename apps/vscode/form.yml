@@ -1,0 +1,39 @@
+---
+# The form users fill in to start VS Code.
+# Site-specific values are marked SITE.
+
+# SITE: must match a file in /etc/ood/config/clusters.d/
+cluster: "cglab2"
+
+attributes:
+  working_dir:
+    label: "Project folder"
+    widget: path_selector
+    data-target-file-type: dirs
+    readonly: false
+    help: "The folder VS Code opens. Leave empty for your home folder."
+  bc_num_hours:
+    label: "Hours"
+    value: 2
+    min: 1
+    max: 4
+    help: "The session closes after this many hours. Maximum 4. Unsaved files are lost when it closes."
+  cores:
+    label: "CPUs"
+    widget: number_field
+    value: 2
+    min: 1
+    max: 8
+  memory_gb:
+    label: "Memory (GB)"
+    widget: number_field
+    value: 2
+    min: 1
+    max: 6
+    help: "The session is stopped if it uses more than this."
+
+form:
+  - working_dir
+  - bc_num_hours
+  - cores
+  - memory_gb

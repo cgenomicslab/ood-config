@@ -10,7 +10,8 @@ what we add on top of it.
 
 | folder | what |
 |---|---|
-| `apps/` | our interactive apps: `jupyter`, `rstudio`, `desktop` |
+| `apps/` | our interactive apps: `jupyter`, `rstudio`, `vscode`, `desktop` |
+| `tools/hibu` | the cluster from a terminal or from an AI agent: submit a job, follow it, read its output |
 | `branding/hibu/` | the HIBU OnDemand identity: colour palettes, the palette menu, landing page, usage page, login page, institute marks |
 | `sites/<machine>/` | everything specific to one machine: Slurm config, portal config, install scripts |
 
@@ -51,6 +52,31 @@ The portal is at `https://139.91.66.55`. Login is with the lab LDAP account, for
 
 On cglab-2 the branding and the apps are linked into the portal, not copied, so most changes need no root step.
 That is fine for a test machine and wrong for a real service: there, copy them.
+
+## Agents
+
+The portal holds no keys and knows no AI provider. Everyone uses their own account with whatever agent they
+choose (Claude Code, Codex, an open one against a local model), in the terminal of a VS Code session or anywhere
+else. What we provide is the part that is the same for all of them:
+
+- **`tools/hibu`** submits and follows Slurm jobs as the user: `hibu submit "command" --cpus 2 --mem-gb 2 --hours 1`,
+  then `hibu status`, `hibu log <id>`, `hibu cancel <id>`, `hibu queue`, `hibu limits`, `hibu usage`. Any agent that
+  can run a shell command can use it. `hibu mcp` offers the same functions over the Model Context Protocol, for
+  agents that load tools that way. It needs only Python 3 and Slurm.
+- **`sites/<machine>/agents/rules.md`** is what an agent is told about the machine: send heavy work to the queue,
+  size jobs honestly, stay in the project folder, leave data alone. `hibu rules` prints it, and agents connected
+  over MCP receive it when they start.
+- **`sites/<machine>/agents/limits.conf`** caps what one job submitted through `hibu` may ask for.
+
+Jobs submitted through `hibu` have names starting with `hibu-`, so they can be told apart in the records.
+
+`install-software.sh` installs three agent programs for everyone, `claude` (Claude Code), `codex` (OpenAI Codex)
+and `qwen` (Qwen Code), and puts `hibu` on the path. Each user then runs `hibu setup` once, which connects `hibu` to
+the agents through each agent's own `mcp add` command. The matching VS Code extensions (Claude Code, Codex, Qwen
+Code Companion, Continue, Cline) are in the open extension registry that the browser VS Code uses.
+
+A local model needs no change here: Qwen Code and the open-source extensions can be pointed at any
+OpenAI-compatible endpoint, which is how a model served on our own GPUs would appear.
 
 ## Things to know
 

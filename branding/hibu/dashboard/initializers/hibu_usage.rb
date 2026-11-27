@@ -84,23 +84,122 @@ module HibuUsage
     !run('sacct', '-n', '-X', '-S', 'now-1minutes', '--format=JobID').nil?
   end
 
-  # One finished or running job as recorded by Slurm.
-  Job = Struct.new(:id, :name, :account, :state, :seconds, :cpus, :cpu_seconds, :start, keyword_init: true)
+  # One job as recorded by Slurm. used_cpu_seconds, max_rss_mb and req_mem_mb are nil when Slurm
+  # has no figure (for example while the job is still running).
+  Job = Struct.new(:id, :name, :account, :state, :seconds, :cpus, :cpu_seconds, :start,
+                   :used_cpu_seconds, :max_rss_mb, :req_mem_mb, keyword_init: true) do
+    def finished?
+      !%w[RUNNING PENDING SUSPENDED].include?(state)
+    end
 
+    # True if Slurm sampled what the job actually used. Jobs that ran before usage sampling was
+    # switched on have a reservation but no usage figures, and must not count as 0% efficient.
+    def measured?
+      finished? && !max_rss_mb.nil? && !used_cpu_seconds.nil?
+    end
+
+    # Share of the reserved CPU time the job kept busy (0..1), or nil.
+    def cpu_efficiency
+      return nil unless measured? && cpu_seconds.positive?
+
+      [used_cpu_seconds / cpu_seconds, 1.0].min
+    end
+
+    # Peak memory as a share of the memory reserved (0..1), or nil.
+    def mem_efficiency
+      return nil unless measured? && req_mem_mb&.positive?
+
+      [max_rss_mb / req_mem_mb, 1.0].min
+    end
+  end
+
+  SACCT_FORMAT = 'JobID,JobName,Account,State,ElapsedRaw,AllocCPUS,CPUTimeRAW,Start,TotalCPU,MaxRSS,ReqMem'
+
+  # Slurm prints one line for the job and one for each of its parts ("steps"). The job line has
+  # the reservation and the CPU time used; peak memory is only on the step lines.
   def jobs(days, all_users: false)
-    args = ['-n', '-P', '-X', '-S', "now-#{days}days", '-E', 'now',
-            '--format=JobID,JobName,Account,State,ElapsedRaw,AllocCPUS,CPUTimeRAW,Start']
+    args = ['-n', '-P', '-S', "now-#{days}days", '-E', 'now', "--format=#{SACCT_FORMAT}"]
     args += all_users ? ['-a'] : ['-u', username]
     lines = run('sacct', *args)
     return nil unless lines
 
-    lines.filter_map do |line|
+    job_rows = {}
+    peak_rss = Hash.new(0.0)
+    lines.each do |line|
       f = line.split('|', -1)
-      next if f.length < 8
+      next if f.length < 11
 
-      Job.new(id: f[0], name: f[1], account: f[2], state: f[3].split.first.to_s,
-              seconds: f[4].to_i, cpus: f[5].to_i, cpu_seconds: f[6].to_i, start: f[7])
+      base, step = f[0].split('.', 2)
+      if step
+        rss = megabytes(f[9])
+        peak_rss[base] = rss if rss && rss > peak_rss[base]
+      else
+        job_rows[base] = f
+      end
     end
+
+    job_rows.map do |base, f|
+      cpus = f[5].to_i
+      Job.new(id: f[0], name: f[1], account: f[2], state: f[3].split.first.to_s,
+              seconds: f[4].to_i, cpus: cpus, cpu_seconds: f[6].to_i, start: f[7],
+              used_cpu_seconds: clock_seconds(f[8]),
+              max_rss_mb: peak_rss.key?(base) ? peak_rss[base] : nil,
+              req_mem_mb: requested_megabytes(f[10], cpus))
+    end
+  end
+
+  # "368K", "1.5M", "12G" or a plain number of bytes -> megabytes. nil if empty.
+  def megabytes(text)
+    m = text.to_s.strip.match(/\A([\d.]+)([KMGT]?)/i)
+    return nil unless m
+
+    value = m[1].to_f
+    case m[2].upcase
+    when 'K' then value / 1024
+    when 'M' then value
+    when 'G' then value * 1024
+    when 'T' then value * 1024 * 1024
+    else value / (1024 * 1024)
+    end
+  end
+
+  # Requested memory. Older Slurm versions add "c" (per CPU) or "n" (per node) after the unit.
+  def requested_megabytes(text, cpus)
+    mb = megabytes(text)
+    return nil unless mb
+
+    text.to_s.strip.end_with?('c') ? mb * [cpus, 1].max : mb
+  end
+
+  # "MM:SS.mmm", "HH:MM:SS" or "D-HH:MM:SS" -> seconds. nil if empty.
+  def clock_seconds(text)
+    t = text.to_s.strip
+    return nil if t.empty?
+
+    days, rest = t.include?('-') ? t.split('-', 2) : ['0', t]
+    parts = rest.split(':').map(&:to_f)
+    parts.unshift(0.0) while parts.length < 3
+    days.to_i * 86_400 + parts[0] * 3600 + parts[1] * 60 + parts[2]
+  end
+
+  # Efficiency of a set of jobs, over the finished ones Slurm has figures for:
+  #   cpu  CPU time kept busy / CPU time reserved
+  #   mem  peak memory / memory reserved, each job weighted by how long it ran
+  # Either is nil when no job has the figure.
+  def efficiency(list)
+    cpu_jobs = list.select(&:cpu_efficiency)
+    mem_jobs = list.select { |j| j.mem_efficiency && j.seconds.positive? }
+    cpu_reserved = cpu_jobs.sum(&:cpu_seconds)
+    mem_reserved = mem_jobs.sum { |j| j.req_mem_mb * j.seconds }
+    {
+      cpu: cpu_reserved.positive? ? [cpu_jobs.sum(&:used_cpu_seconds) / cpu_reserved, 1.0].min : nil,
+      mem: mem_reserved.positive? ? [mem_jobs.sum { |j| j.max_rss_mb * j.seconds } / mem_reserved, 1.0].min : nil,
+      jobs: cpu_jobs.length
+    }
+  end
+
+  def percent(value)
+    value.nil? ? nil : (value * 100).round
   end
 
   # The user's own usage over the period.
@@ -113,12 +212,14 @@ module HibuUsage
         jobs:       list.length,
         core_hours: list.sum(&:cpu_seconds) / 3600.0,
         by_state:   list.group_by(&:state).transform_values(&:length).sort_by { |_s, n| -n }.to_h,
+        efficiency: efficiency(list),
         recent:     list.sort_by(&:start).last(10).reverse
       }
     end
   end
 
-  # Usage per group over the period: [{ account:, jobs:, core_hours:, share: }], largest first.
+  # Usage per group over the period: [{ account:, jobs:, core_hours:, share:, efficiency: }],
+  # largest first.
   # Only totals leave this method.
   def group_totals(days)
     cached("groups/#{days}") do
@@ -131,7 +232,7 @@ module HibuUsage
       rows = list.group_by { |j| j.account.empty? ? '(no group)' : j.account }.map do |account, js|
         seconds = js.sum(&:cpu_seconds)
         { account: account, jobs: js.length, core_hours: seconds / 3600.0,
-          share: total.zero? ? 0.0 : seconds.to_f / total }
+          share: total.zero? ? 0.0 : seconds.to_f / total, efficiency: efficiency(js) }
       end
       rows.sort_by { |r| -r[:core_hours] }
     end

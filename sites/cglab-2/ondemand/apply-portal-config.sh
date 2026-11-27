@@ -30,7 +30,7 @@ REPO="$(cd "$HERE/../../.." && pwd)"
 # The identity (name, palettes, marks, landing page) this site shows: a folder under branding/.
 BRANDING="$REPO/branding/hibu"
 # Apps from apps/ in this repo that every user gets.
-SYSTEM_APPS="jupyter rstudio desktop"
+SYSTEM_APPS="jupyter rstudio desktop vscode"
 
 # Files copied as they are: <path under this folder>  ->  /etc/ood/config/<same path>
 PLAIN_FILES="
