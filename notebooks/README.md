@@ -37,7 +37,7 @@ users find their way around any of them.
 5. **Ends with "Results" and "Make a report".** Results writes tables (`tables/*.csv`) and figures
    (`figures/*.png`) to `out_dir` and lists what it wrote; figures are kept in a list or dict as
    they are made and saved there in one go. The last section says in two sentences that the notebook
-   can be exported as a PDF/HTML report from the portal.
+   can be made into a PDF/HTML report, with a cell that runs `hibu report`.
 6. **Language.** Plain, British spelling, no marketing tone, no emoji; jargon explained in a few
    words the first time. The reader is a biologist who knows the biology, not a beginner.
 7. **Runs top to bottom without edits** on the example data, within 4 CPUs, 4 GB and a few
@@ -48,7 +48,7 @@ users find their way around any of them.
 
 ## Adding a notebook
 
-1. Make a folder named after the notebook (`lower-case-with-hyphens`), with the notebook under the
+1. Make a folder named after the notebook (`lowercase-with-hyphens`), with the notebook under the
    same name (`<folder>.ipynb`) and a short `README.md`: what it does, example data, how to use
    your own, resources, what it writes.
 2. Use an existing kernel if you can. A notebook that needs new packages needs them added to that
@@ -62,59 +62,13 @@ users find their way around any of them.
 
 The `.ipynb` is the version to edit; the `.qmd` (Quarto) is generated from it by
 `tools/ipynb-to-qmd.sh`, which runs `quarto convert` and replaces the Jupyter kernel in the front
-matter with `engine: knitr`. Quarto is not installed on the host, but it is in the RStudio image
-(`/opt/containers/rocker-rstudio-4.sif`, Quarto 1.10), and the script uses it from there. Running
-the script for every R notebook in the install script keeps the two in step; nothing is edited in
-the `.qmd` by hand.
+matter with `engine: knitr`. The script uses the `quarto` on the PATH, or the one in the RStudio
+image. Run it again after every change to an R notebook; nothing is edited in the `.qmd` by hand.
 
 `.qmd` rather than `.Rmd`, because `quarto convert` produces it directly from the notebook, with no
 extra tool, and RStudio opens it as a notebook with runnable chunks and a visual editor, as it
 does `.Rmd`. Rendering either to HTML/PDF from RStudio needs the R packages `knitr` and
 `rmarkdown`.
 
-**RStudio's R cannot run the flow notebook yet.** RStudio runs in its own image with R 4.6.2,
-which has neither `flowCore` nor `knitr` / `rmarkdown`, and does not see `/opt/conda`. Either
-add them to the image (`BiocManager::install("flowCore")`; `install.packages(c("knitr",
-"rmarkdown"))`), or users install them once into their own library (`~/R/rocker-rstudio/4.6`),
-which compiles `flowCore` and its dependencies from source and takes a while. Until then the first
-code cell stops with a sentence saying so.
-
-## Packages to add
-
-Checked on anaconda.org on 2026-11-28 for linux-64 (or noarch).
-
-**`/opt/conda/envs/analyses`** (Python 3.12, scanpy 1.11.5)
-- `conda-forge::ipykernel` (7.4.0, noarch, python >= 3.11): to run the notebooks at all. Register
-  it as kernel `analyses`, display name `Python (analyses)`.
-- `conda-forge::scikit-image` (0.26.0, linux-64, cp312): Scrublet's automatic doublet threshold
-  (`sc.pp.scrublet` with `threshold=None`). Without it the single-cell notebook falls back to a
-  fixed threshold of 0.25 and says so.
-- **Version clash to fix:** pynndescent 0.7.0 returns its neighbour matrix as a SciPy sparse
-  *array*, and scanpy 1.11.5 calls `.getnnz()` on it, which sparse arrays do not have. The
-  approximate neighbour search (scanpy's default above 8,192 cells, and Scrublet's default for
-  large samples) therefore fails with
-  `AttributeError: 'csr_array' object has no attribute 'getnnz'`; the exact search (scikit-learn)
-  works. The single-cell notebook asks for the exact search explicitly, which is fine for one
-  sample but slow beyond about 50,000 cells. To fix the environment, pin `pynndescent` below 0.7 or
-  move to a newer scanpy (not checked which release handles it), then re-test
-  `sc.pp.neighbors(adata, transformer="pynndescent")`.
-
-**`/opt/conda/envs/flow-r`** (R 4.5, flowCore 2.24.0)
-- `conda-forge::r-irkernel` (1.3.2, noarch, r-base >= 4.5, < 4.6): register it as kernel `flow-r`,
-  display name `R (flow)` (`IRkernel::installspec(name = "flow-r", displayname = "R (flow)", ...)`).
-- `conda-forge::r-knitr` (1.52) and `conda-forge::r-rmarkdown` (2.32), both noarch for
-  r-base 4.5: only if the `.qmd` is to be rendered with this R; not needed for Jupyter.
-- Nothing else: the notebook uses base R graphics. `r-ggplot2` (4.0.4, r45) would allow nicer
-  figures but is not required.
-
-**`/opt/conda/envs/jupyter`** (JupyterLab)
-- Nothing needed: it has `nbconvert` 7.17 and `nbclient` 0.11 for running and exporting
-  notebooks. `conda-forge::jupytext` (1.19.7, noarch) would be an alternative to Quarto for the
-  `.qmd` / `.Rmd` conversion; it is not used.
-
-## How these notebooks were tested
-
-None of the three could be run as a notebook, because neither kernel exists yet. The code cells
-were extracted in order into a script and run with the environment's own interpreter
-(`Rscript --vanilla`, `python -I`), as a Slurm job with 4 CPUs and 4 GB, on the example data; the
-figures were checked by eye. Times and memory are in each folder's README.
+In RStudio, choose *R: R (flow)* in the form: the session then runs the shared conda R, which has
+`flowCore`, `knitr` and `rmarkdown`. The image's own R has none of them.

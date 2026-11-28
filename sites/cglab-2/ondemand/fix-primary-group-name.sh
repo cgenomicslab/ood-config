@@ -45,7 +45,7 @@ sleep 1
 echo "== After"
 echo "gid $GID_NUM is named: $(getent group "$GID_NUM" | cut -d: -f1)"
 echo "name '$NEW_NAME' is gid: $(getent group "$NEW_NAME" | cut -d: -f3)"
-id apittis
+id "${SUDO_USER:-root}"
 
 echo "== Stop the running per-user web servers so they restart with the new group name"
 /opt/ood/nginx_stage/sbin/nginx_stage nginx_clean --force || true

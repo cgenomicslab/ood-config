@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Data for the portal's own cards and pages (account, usage, storage, data, agent, help, notebooks) of the portal.
+# Data for the portal's own cards and pages (account, usage, storage, data, agent, help, notebooks).
 #
 # Everything here runs inside the logged-in user's own web server process, as that user. It
 # reads Slurm with the normal command-line tools (squeue, sacct, sacctmgr), so it can show only
@@ -10,7 +10,7 @@
 # group reach the page, never other people's names. This relies on Slurm letting any user read
 # all job records, which is the Slurm default and holds on this test machine. On a cluster that
 # hides other users' records, the totals must come from a table that a read-only service account
-# fills on a schedule; group_totals is the one method to replace.
+# fills on a schedule; group_totals and group_months are the two methods to replace.
 
 require 'date'
 require 'etc'
@@ -190,7 +190,7 @@ module HibuUsage
   end
 
   # Address of the portal's terminal for an agent request: "" opens my session, a tool id starts
-  # one with that tool, "renew" and "stop" do that. See tools/hibu-shell-wrapper.
+  # one with that tool. See tools/hibu-shell-wrapper.
   def agent_terminal(request = '')
     host = request.to_s.empty? ? 'hibu-agent' : "hibu-agent-#{request}"
     OodAppkit.shell.url(host: host).to_s

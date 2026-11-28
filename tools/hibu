@@ -26,8 +26,6 @@ import argparse
 import configparser
 import errno
 import fcntl
-import getpass
-import http.client
 import json
 import os
 import pwd
@@ -685,7 +683,6 @@ KINDS = {
     "onedrive":  "Microsoft OneDrive",
     "dropbox":   "Dropbox",
 }
-OAUTH_KINDS = {"drive", "onedrive", "dropbox"}
 
 
 def _rclone_bin():
@@ -759,24 +756,6 @@ def _kind_of(rtype, options):
     if rtype == "webdav" and options.get("vendor") == "nextcloud":
         return "nextcloud"
     return rtype
-
-
-def connect_offers():
-    """The storages this site offers to connect: the [connect:KEY] sections of site.conf."""
-    cfg, offers = site_config(), []
-    for section in cfg.sections():
-        if not section.startswith("connect:"):
-            continue
-        s, key = cfg[section], section[len("connect:"):]
-        if s.get("kind") not in KINDS or not STORAGE_NAME.fullmatch(key):
-            continue
-        offers.append({"key": key, "kind": s["kind"], "label": s.get("label", KINDS[s["kind"]]),
-                       "help": s.get("help", ""), "url": s.get("url", ""), "host": s.get("host", ""),
-                       "share": s.get("share", ""), "domain": s.get("domain", ""),
-                       "port": s.get("port", ""), "client_id": s.get("client_id", ""),
-                       "client_secret": s.get("client_secret", ""),
-                       "enabled": s.getboolean("enabled", fallback=True)})
-    return [o for o in offers if o["enabled"]]
 
 
 # ---- Listing and health ------------------------------------------------------------------------
@@ -859,15 +838,13 @@ def storage_list(check=False, max_age=600):
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "storage-check"],
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
-    labels = {o["key"]: o["label"] for o in connect_offers()}
     rows = []
     for name, rtype in sorted(types.items()):
         opts = options.get(name, {})
         kind = _kind_of(rtype, opts)
         h = health.get(name, {})
         rows.append({"name": name, "type": rtype, "kind": kind,
-                     "label": opts.get("hibu_label") or labels.get(opts.get("hibu_offer", ""))
-                              or KINDS.get(kind, rtype),
+                     "label": opts.get("hibu_label") or KINDS.get(kind, rtype),
                      "start": opts.get("hibu_start", "/"),
                      "hibu_offer": opts.get("hibu_offer", ""),       # empty: not connected through the portal
                      "as": opts.get("user", ""),
@@ -884,42 +861,10 @@ def storage_list(check=False, max_age=600):
                        "approved": fresh and bool(pending.get("granted")), "open": link,
                        "as": next((r["as"] for r in rows if r["name"] == g["key"]), "")})
     return {"connected": rows, "grants": grants,
-            "offers": [{k: o[k] for k in ("key", "kind", "label", "help")} for o in connect_offers()],
             "note": None if rows else "No storage connected. Connect one on the portal's Data and storage page."}
 
 
 # ---- Connecting ----------------------------------------------------------------------------------
-
-def _ask(question, default=None, secret=False, optional=False):
-    """Ask one thing. With a default, Enter takes it. With optional, Enter alone means "nothing".
-    A secret is typed without being shown."""
-    shown = f"{question} [{default}]: " if default else f"{question}: "
-    while True:
-        answer = (getpass.getpass(shown) if secret else input(shown)).strip()
-        if not answer and default:
-            return default
-        if not answer and optional:
-            return ""
-        if answer and "\n" not in answer and "\r" not in answer:
-            return answer
-
-
-def _reachable(host, port):
-    """Whether a server answers on a port at all, before the user is asked for a password."""
-    try:
-        with socket.create_connection((host, int(port)), timeout=6):
-            return True
-    except (OSError, ValueError):
-        return False
-
-
-def _free_name(wanted, existing):
-    base = name = wanted if STORAGE_NAME.fullmatch(wanted) else "storage"
-    n = 2
-    while name in existing or name in RESERVED_REMOTES:
-        name, n = f"{base}-{n}", n + 1
-    return name
-
 
 def _env_remote(options):
     """A remote that exists only in the environment of one rclone call: used to test a connection
@@ -967,46 +912,6 @@ def _write_remote(name, options):
         os.chmod(conf, 0o600)
 
 
-def _known_host(host, port):
-    """Make sure the server's SSH host key is in ~/.ssh/known_hosts, asking the user to confirm a
-    new one. Returns the known_hosts path for rclone's known_hosts_file."""
-    kh = Path.home() / ".ssh" / "known_hosts"
-    entry = host if str(port) in ("", "22") else f"[{host}]:{port}"
-    if kh.exists() and subprocess.run(["ssh-keygen", "-F", entry, "-f", str(kh)], capture_output=True).returncode == 0:
-        return str(kh)
-    scan = subprocess.run(["ssh-keyscan", "-T", "5", "-p", str(port or 22), host],
-                          capture_output=True, text=True, timeout=20)
-    keys = [l for l in scan.stdout.splitlines() if l and not l.startswith("#")]
-    if not keys:
-        raise HibuError(f"{host} did not answer on port {port or 22}.")
-    prints = subprocess.run(["ssh-keygen", "-lf", "-"], input="\n".join(keys) + "\n",
-                            capture_output=True, text=True).stdout.strip()
-    first = (prints.splitlines() or [""])[0].split()
-    shown = first[1] if len(first) > 1 else prints
-    print(f"\nThis is the first connection to {host} from here. Its fingerprint is\n  {shown}\n"
-          f"On a network you trust this is normally fine; the server's administrator can confirm it.")
-    if input("Go on? (y/n) ").strip().lower() not in ("y", "yes"):
-        raise HibuError("Not connected: the server was not trusted.")
-    kh.parent.mkdir(mode=0o700, exist_ok=True)
-    fd = os.open(kh, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a") as fh:
-        fh.write("\n".join(keys) + "\n")
-    return str(kh)
-
-
-def _sftp_start(options):
-    """The folder the Files app should open on an SFTP server. The portal always asks for absolute
-    paths (NAME:/...), which on SFTP is the server's root, not the user's home; so the home folder
-    is guessed and checked. "/" if the guess is wrong."""
-    for guess in (f"/home/{options.get('user', '')}", f"/Users/{options.get('user', '')}", f"/homes/{options.get('user', '')}"):
-        with tempfile.TemporaryDirectory() as scratch:
-            env = {**_env_remote(options), "RCLONE_CONFIG": str(Path(scratch) / "rclone.conf")}
-            code, out, err = _rclone("lsjson", "--stat", f"hibutest:{guess}", *QUICK, env=env, timeout=20)
-        if code == 0 and '"IsDir":true' in out.replace(" ", ""):
-            return guess
-    return "/"
-
-
 def _nextcloud_id(base, user, secret):
     """Log in to a Nextcloud and return the user's id there. Raises HibuError with the reason if the
     login is refused. The password travels in the request's header, over https."""
@@ -1034,190 +939,6 @@ def _nextcloud_id(base, user, secret):
     if not uid or any(c in uid for c in "\r\n/"):
         raise HibuError("The cloud gave an unexpected user id.")
     return uid
-
-
-def _questions(kind, offer):
-    """Ask what this kind needs. Returns (rclone options without secrets, {option: secret}, start path, label)."""
-    me = _me()
-    if kind == "nextcloud":
-        base = offer.get("url") or _ask("Address of the Nextcloud (https://...)")
-        base = base.rstrip("/")
-        user = _ask("User name", me)
-        secret = _ask("Password (what you type stays invisible)", secret=True)
-        # The address of someone's files uses their Nextcloud id, which is often not the name they
-        # log in with (with an institute directory it can be a long code). The cloud is asked for it.
-        print("Checking the login ...")
-        uid = _nextcloud_id(base, user, secret)
-        url = f"{base}/remote.php/dav/files/{urllib.parse.quote(uid)}/"
-        return {"type": "webdav", "vendor": "nextcloud", "url": url, "user": user}, {"pass": secret}, "/", None
-    if kind == "webdav":
-        url = offer.get("url") or _ask("WebDAV address (https://...)")
-        if not url.startswith(("https://", "http://")):
-            raise HibuError("A WebDAV address starts with https://")
-        if re.match(r"https?://[^/]*@", url):
-            raise HibuError("Give the address without a user name or password in it; they are asked for next.")
-        if url.startswith("http://"):
-            print("Warning: http:// sends your password unencrypted over the network.")
-        user = _ask("User name", me)
-        secret = _ask("Password (what you type stays invisible)", secret=True)
-        return {"type": "webdav", "vendor": "other", "url": url, "user": user}, {"pass": secret}, "/", None
-    if kind == "sftp":
-        host = offer.get("host") or _ask("Server name (for example server.example.org)")
-        if not REMOTE_HOST.fullmatch(host):
-            raise HibuError("That is not a server name.")
-        port = offer.get("port") or "22"
-        if not _reachable(host, port):
-            raise HibuError(f"{host} does not answer from this machine (SSH, port {port}). Nothing was asked or saved.")
-        user = _ask("Your user name there", me)
-        opts = {"type": "sftp", "host": host, "user": user, "known_hosts_file": _known_host(host, port)}
-        if port != "22":
-            opts["port"] = port
-        # A password is the normal case. An SSH key is offered only to people who have one here.
-        keyfile = next((str(p) for p in (Path.home() / ".ssh" / n for n in ("id_ed25519", "id_ecdsa", "id_rsa"))
-                        if p.exists()), None)
-        if keyfile and _ask(f"Use your SSH key {keyfile} instead of a password? (y/n)", "n").lower().startswith("y"):
-            opts["key_file"] = keyfile
-            return opts, {}, "", None
-        return opts, {"pass": _ask("Password there (what you type stays invisible)", secret=True)}, "", None
-    if kind == "smb":
-        host = offer.get("host") or _ask("Server name or address (for example nas.example.org)")
-        if not REMOTE_HOST.fullmatch(host):
-            raise HibuError("That is not a server name.")
-        if not _reachable(host, offer.get("port") or 445):
-            raise HibuError(f"{host} does not answer from this machine (file sharing, port 445). It may be switched "
-                            f"off on the server or blocked on the network. Nothing was asked or saved.")
-        user = _ask("User name there", me)
-        secret = _ask("Password there (what you type stays invisible)", secret=True)
-        share = offer.get("share") or _ask("Shared folder to open first (Enter for the list of all)", optional=True)
-        opts = {"type": "smb", "host": host, "user": user}
-        domain = offer.get("domain") or ""
-        if domain:
-            opts["domain"] = domain
-        return opts, {"pass": secret}, (f"/{share}" if share else "/"), None
-    raise HibuError(f"Unknown kind {kind}.")
-
-
-def storage_connect(key=None, name=None):
-    """Ask a few questions in the terminal, test the connection, and only then save it."""
-    if not sys.stdin.isatty():
-        raise HibuError("Connecting a storage asks for a password, so it needs a terminal: hibu storage connect")
-    offers = {o["key"]: o for o in connect_offers()}
-    if key in offers:
-        offer = offers[key]
-    elif key in KINDS:
-        offer = {"key": key, "kind": key, "label": KINDS[key]}
-    else:
-        choices = list(offers.values()) + [{"key": k, "kind": k, "label": f"Other: {KINDS[k]}"}
-                                           for k in ("webdav", "sftp", "smb")]
-        print("\nWhich storage do you want to connect?\n")
-        for n, o in enumerate(choices, 1):
-            print(f"  {n}. {o['label']}")
-        while True:
-            a = input(f"\nNumber (1-{len(choices)}): ").strip()
-            if a.isdigit() and 1 <= int(a) <= len(choices):
-                offer = choices[int(a) - 1]
-                break
-    kind = offer["kind"]
-    existing = _remote_types()
-    name = _free_name(name or offer["key"], existing)
-    print(f"\nConnecting: {offer['label']}  (it will appear as \"{name}\")\n")
-    if kind in OAUTH_KINDS:
-        return _connect_oauth(name, offer)
-    if offer.get("help"):
-        print(offer["help"] + "\n")
-    for attempt in range(3):
-        try:
-            opts, secrets, start, _ = _questions(kind, offer)
-        except HibuError as e:              # refused before the test, e.g. the cloud's login
-            print(f"Not connected: {e}")
-            if attempt < 2 and input("Try again? (y/n) ").strip().lower() in ("", "y", "yes"):
-                continue
-            break
-        hidden = {k: _obscure(v) for k, v in secrets.items()}
-        print("Checking the connection ...")
-        ok, why = _test({**opts, **hidden}, start.lstrip("/"))
-        if ok and kind == "sftp":
-            start = _sftp_start({**opts, **hidden})
-        if ok:
-            _write_remote(name, {**opts, **hidden, "hibu_offer": offer["key"], "hibu_start": start})
-            return {"connected": name, "kind": kind, "label": offer["label"],
-                    "next": f"Open it in Files: it is listed as \"{name}\" after Help, Restart Web Server, "
-                            f"and at once on the Data page."}
-        print(f"Not connected: {why}.")
-        if attempt < 2 and input("Try again? (y/n) ").strip().lower() not in ("", "y", "yes"):
-            break
-    raise HibuError("Nothing was saved.")
-
-
-def _connect_oauth(name, offer):
-    """Google Drive, OneDrive, Dropbox: the provider's own login page, in the user's browser.
-    rclone waits on 127.0.0.1:53682 of THIS machine for the provider to send the browser back;
-    the user's browser is elsewhere, so that last step fails in the browser, and the user copies the
-    address it shows into this terminal, which hands it to rclone here."""
-    kind = offer["kind"]
-    # The login's answer arrives on a port of this machine that every local user can reach, and
-    # with this rclone another user could capture it and gain access to the cloud account. So it
-    # is offered only where the site says no one else has a login on the machine.
-    site = site_config()
-    if not (site.has_section("connections") and site["connections"].getboolean("cloud_logins", fallback=False)):
-        raise HibuError(f"{KINDS[kind]} cannot be connected on this machine: its login cannot be done safely "
-                        f"on a machine that other people also log in to.")
-    args = ["config", "create", name, kind]
-    if kind == "drive":
-        args += ["scope=drive"]
-        if not offer.get("client_id"):
-            print("Note: without a registration of the institute's own, this uses the transfer tool's shared one,\n"
-                  "which Google is retiring. If Google refuses the login, Google Drive cannot be connected here yet.")
-    if offer.get("client_id"):
-        # An app's client id/secret for a desktop app is not a user secret (it ships with the app);
-        # it is in site.conf, which everyone here can read.
-        args += [f"client_id={offer['client_id']}", f"client_secret={offer.get('client_secret', '')}"]
-    proc = subprocess.Popen([_rclone_bin(), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True,
-                            env={**os.environ, "BROWSER": "true", "DISPLAY": ""}, start_new_session=True)
-    try:
-        link = None
-        deadline = time.time() + 20
-        while time.time() < deadline and link is None:
-            line = proc.stdout.readline()
-            if not line:
-                break
-            m = re.search(r"(http://127\.0\.0\.1:53682/auth\?state=[A-Za-z0-9_-]+)", line)
-            link = m.group(1) if m else None
-            if "address already in use" in line:
-                raise HibuError("Someone else on this machine is connecting a cloud drive right now. Try again in a few minutes.")
-        if not link:
-            raise HibuError("rclone did not start the login.")
-        state = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)["state"][0]
-        c = http.client.HTTPConnection("127.0.0.1", 53682, timeout=5)
-        c.request("GET", urllib.parse.urlsplit(link).path + "?" + urllib.parse.urlsplit(link).query)
-        provider = c.getresponse().getheader("Location")
-        if not provider or not provider.startswith("https://"):
-            raise HibuError("rclone did not give the provider's login page.")
-        print("1. Open this address in your browser (copy it with the mouse), and log in:\n\n"
-              f"{provider}\n\n"
-              "2. After you allow access, the browser shows an error page such as \"This site can't be\n"
-              "   reached\" at an address starting with http://127.0.0.1:53682/ or http://localhost:53682/.\n"
-              "   That is expected. Copy that whole address from the browser's address bar.\n")
-        back = getpass.getpass("3. Paste it here (it is not shown) and press Enter: ").strip()
-        u = urllib.parse.urlsplit(back)
-        q = urllib.parse.parse_qs(u.query)
-        if u.scheme != "http" or u.netloc not in ("127.0.0.1:53682", "localhost:53682") \
-                or q.get("state", [""])[0] != state or not q.get("code"):
-            raise HibuError("That is not the address the login sent you to. Nothing was saved.")
-        c = http.client.HTTPConnection("127.0.0.1", 53682, timeout=10)
-        c.request("GET", (u.path or "/") + "?" + u.query)
-        c.getresponse().read()
-        rest = proc.communicate(timeout=60)[0]
-        if proc.returncode != 0:
-            raise HibuError("The provider refused: " + (rest.strip().splitlines() or ["no reason given"])[-1][-200:])
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait(10)               # frees port 53682 for the next person
-    ok, why = _check_one(name, kind)
-    return {"connected": name, "kind": kind, "label": offer["label"], "check": why,
-            "next": f"Listed in Files as \"{name}\" after Help, Restart Web Server."}
 
 
 # ---- Connecting a Nextcloud by approving at the cloud itself -----------------------------------------
@@ -1421,33 +1142,6 @@ def transfer(src, dst, dry_run=False, replace_changed=False, hours=None, workdir
                  name="transfer", cpus=2, mem_gb=2, hours=hours or 4, workdir=workdir or str(Path.home()))
     job["what"] = f"copy {s} -> {d}" + ("" if replace_changed else " (files that differ at the destination are not replaced)")
     return job
-
-
-def storage_shell(argv):
-    """Called by the portal's terminal for the pseudo-hosts hibu-storage-connect and
-    hibu-storage-connect-KEY (see hibu-shell-wrapper)."""
-    host = argv[0] if argv else "hibu-storage-connect"
-    key = host[len("hibu-storage-connect"):].lstrip("-") or None
-    try:
-        if not host.startswith("hibu-storage-connect"):
-            print(f"Unknown request '{host}'.")
-        else:
-            result = storage_connect(key)
-            print(f"\nConnected: {result['label']} as \"{result['connected']}\".")
-            if result.get("check") and result["check"] != "connected":
-                print(f"But the first check says: {result['check']}.")
-            print(result["next"])
-    except HibuError as e:
-        print(f"\n{e}")
-    except (EOFError, KeyboardInterrupt):
-        print("\nStopped. Nothing was saved.")
-    except Exception as e:                  # a server that hangs, a full disk: say so, do not just close
-        print(f"\nThat did not work ({type(e).__name__}: {e}). Nothing was saved.")
-    try:
-        input("\nPress Enter to close this terminal.")
-    except (EOFError, KeyboardInterrupt):
-        pass
-    return 0
 
 
 def usage(days=30):
@@ -1996,8 +1690,8 @@ def agent_open(tool=None, workdir=None, ask=True):
 
 
 def agent_shell(argv):
-    """Called by the portal's terminal for the pseudo-hosts hibu-agent, hibu-agent-TOOL,
-    hibu-agent-renew and hibu-agent-stop (see hibu-shell-wrapper)."""
+    """Called by the portal's terminal for the pseudo-hosts hibu-agent (open my session) and
+    hibu-agent-TOOL (start one with that tool); see hibu-shell-wrapper."""
     host = argv[0] if argv else "hibu-agent"
     action = host[len("hibu-agent"):].lstrip("-")
     folder = None
@@ -2005,15 +1699,7 @@ def agent_shell(argv):
         m = re.fullmatch(r"cd '(.*)' ; exec \$\{SHELL\} -l", argv[2], re.S)
         folder = m.group(1).replace("'\\''", "'") if m else None
     try:
-        if action == "renew":
-            if input("Renew your agent session? [Y/n] ").strip().lower() in ("", "y", "yes"):
-                now = agent_renew()
-                print(f"Renewed. Your session now ends {now['ends']} ({now['time_left']} left).")
-        elif action == "stop":
-            if input("Stop your agent session and the agent in it? [y/N] ").strip().lower() == "y":
-                agent_stop()
-                print("Stopped.")
-        elif action and (action not in agent_tools() or agent_tools()[action].get("coming")):
+        if action and (action not in agent_tools() or agent_tools()[action].get("coming")):
             print(f"Unknown request '{action}'.")
         elif action and agent_status() is None and input(
                 f"Start {agent_tools()[action]['name']} in {folder or Path.home()}? [Y/n] ").strip().lower() not in ("", "y", "yes"):
@@ -2714,9 +2400,6 @@ def main():
     ss = s.add_subparsers(dest="storage_cmd")            # not required: plain "hibu storage" is unchanged
     r = ss.add_parser("list", help="your connected storages and whether they answer")
     r.add_argument("--check", action="store_true", help="check every one now (a few seconds)")
-    r = ss.add_parser("connect", help="connect a storage (asks a few questions)")
-    r.add_argument("what", nargs="?", help="an offered storage (see list) or a kind: " + ", ".join(KINDS))
-    r.add_argument("--name", help="name it will have (default: the offer's name)")
     r = ss.add_parser("disconnect", help="forget a connected storage on this machine")
     r.add_argument("name")
     r = ss.add_parser("grant-start", help="connect a cloud by approving at the cloud itself: step 1, get its page")
@@ -2733,8 +2416,6 @@ def main():
                    help="replace files that exist at the destination with different content")
     s.add_argument("--hours", type=float, help="time limit of the job (default 4)")
     sub.add_parser("storage-check")
-    s = sub.add_parser("storage-shell")
-    s.add_argument("argv", nargs=argparse.REMAINDER)
     sub.add_parser("reference", help="reference data kept on this machine, and where")
     s = sub.add_parser("notebooks", help="the example notebooks, and whether you have a copy")
     s.add_argument("--to", help=f"where your copies are (default {DEFAULT_NOTEBOOK_COPIES})")
@@ -2816,11 +2497,8 @@ def main():
         if a.cmd == "storage-check":
             storage_check()
             return 0
-        if a.cmd == "storage-shell":
-            return storage_shell(a.argv)
         if a.cmd == "storage" and a.storage_cmd:
             result = {"list": lambda: storage_list(a.check),
-                      "connect": lambda: storage_connect(a.what, a.name),
                       "disconnect": lambda: storage_disconnect(a.name),
                       "grant-start": lambda: storage_grant_start(a.key, a.again),
                       "grant-finish": lambda: storage_grant_finish(a.key)}[a.storage_cmd]()

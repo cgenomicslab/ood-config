@@ -1,8 +1,7 @@
 #!/bin/bash
 # Used by the portal's terminal app in place of ssh (OOD_SSH_WRAPPER).
-# The "hosts" hibu-agent, hibu-agent-TOOL, hibu-agent-renew and hibu-agent-stop are not machines:
-# they open, start, renew or stop the user's AI agent session on this machine. Every other host
-# goes to ssh as before.
+# The "hosts" hibu-agent and hibu-agent-TOOL are not machines: they open the user's AI agent
+# session on this machine, or start one with that tool. Every other host goes to ssh as before.
 case "${1:-}" in
   hibu-agent|hibu-agent-*) exec /usr/local/bin/hibu agent-shell "$@" ;;
   *) exec ssh "$@" ;;

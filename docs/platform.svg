@@ -1,0 +1,200 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" font-family="Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">HIBU OnDemand: how it fits together</title>
+  <desc id="d">Architecture of the HIBU OnDemand research-computing portal. People log in from a web browser with their institute account. The portal machine runs Open OnDemand and offers apps, example analyses, files, usage pages, the hibu job tool and AI agent sessions. Apps and all heavy work run as Slurm jobs on the cluster's compute nodes; AI agent sessions run on the portal machine. Storage is shared by the portal and the cluster; the institute cloud drive can be connected. Online AI tools send what the agent reads to their provider, outside the institute. Advanced users can reach the cluster's login node from their own computer with hibu remote, without the portal.</desc>
+
+  <defs>
+    <marker id="a-plain" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto">
+      <path d="M0,0 L14,6 L0,12 Z" fill="#5E6880"/>
+    </marker>
+    <marker id="a-job" markerUnits="userSpaceOnUse" markerWidth="18" markerHeight="16" refX="17" refY="8" orient="auto">
+      <path d="M0,0 L18,8 L0,16 Z" fill="#1B4A8A"/>
+    </marker>
+    <marker id="a-out" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="14" refX="15" refY="7" orient="auto">
+      <path d="M0,0 L16,7 L0,14 Z" fill="#F08A3C"/>
+    </marker>
+  </defs>
+
+  <!-- page -->
+  <rect x="0" y="0" width="1600" height="1040" fill="#FFFFFF"/>
+
+  <!-- title -->
+  <text x="24" y="50" font-size="32" font-weight="bold" fill="#0F2E5A">HIBU OnDemand: how it fits together</text>
+  <text x="24" y="80" font-size="17" fill="#5E6880">People work in a web browser. Apps and all heavy work run on the cluster as Slurm jobs; AI agent sessions run on the portal machine.</text>
+
+  <!-- institute boundary -->
+  <rect x="300" y="110" width="1000" height="780" rx="12" fill="#F7F8FA" stroke="#0F2E5A" stroke-width="2.5"/>
+  <rect x="322" y="97" width="196" height="26" fill="#FFFFFF"/>
+  <text x="332" y="116" font-size="18" font-weight="bold" fill="#0F2E5A">Inside the institute</text>
+
+  <text x="24" y="130" font-size="16" fill="#5E6880">Outside the institute</text>
+  <text x="1340" y="130" font-size="16" fill="#5E6880">Outside the institute</text>
+
+  <!-- ========== outside, left ========== -->
+  <!-- own computer -->
+  <rect x="24" y="148" width="238" height="96" rx="8" fill="#FFFFFF" stroke="#9DB0CE" stroke-width="1.5"/>
+  <text x="40" y="177" font-size="18" font-weight="bold" fill="#0F172A">Own laptop or server</text>
+  <text x="40" y="201" font-size="15" fill="#5E6880">advanced users, with</text>
+  <text x="40" y="221" font-size="15" fill="#5E6880">their own agent</text>
+
+  <!-- people -->
+  <rect x="24" y="430" width="238" height="114" rx="8" fill="#FFFFFF" stroke="#9DB0CE" stroke-width="1.5"/>
+  <text x="40" y="460" font-size="20" font-weight="bold" fill="#0F172A">People</text>
+  <text x="40" y="485" font-size="15" fill="#5E6880">wet-lab biologists and</text>
+  <text x="40" y="505" font-size="15" fill="#5E6880">bioinformaticians,</text>
+  <text x="40" y="525" font-size="15" fill="#5E6880">in a web browser</text>
+  <text x="24" y="570" font-size="15" fill="#5E6880">They log in with their</text>
+  <text x="24" y="590" font-size="15" fill="#5E6880">institute account.</text>
+
+  <!-- ========== portal machine ========== -->
+  <rect x="330" y="215" width="470" height="556" rx="8" fill="#F0F5FC" stroke="#1B4A8A" stroke-width="1.5"/>
+  <path d="M330,277 V223 Q330,215 338,215 H792 Q800,215 800,223 V277 Z" fill="#0F2E5A"/>
+  <text x="346" y="243" font-size="22" font-weight="bold" fill="#FFFFFF">Portal machine</text>
+  <text x="346" y="266" font-size="15" fill="#FFFFFF">Open OnDemand, unmodified, plus this repository</text>
+
+  <!-- rows -->
+  <rect x="344" y="287" width="442" height="62" rx="6" fill="#FFFFFF" stroke="#9DB0CE"/>
+  <text x="358" y="312" font-size="18" font-weight="bold" fill="#0F172A">Apps</text>
+  <text x="358" y="335" font-size="15" fill="#5E6880">Jupyter, RStudio, VS Code, Linux desktop</text>
+
+  <rect x="344" y="357" width="442" height="62" rx="6" fill="#FFFFFF" stroke="#9DB0CE"/>
+  <text x="358" y="382" font-size="18" font-weight="bold" fill="#0F172A">Analyses</text>
+  <text x="358" y="405" font-size="15" fill="#5E6880">example notebooks; make report: PDF and HTML</text>
+
+  <rect x="344" y="427" width="442" height="62" rx="6" fill="#FFFFFF" stroke="#9DB0CE"/>
+  <text x="358" y="452" font-size="18" font-weight="bold" fill="#0F172A">hibu</text>
+  <text x="358" y="475" font-size="15" fill="#5E6880">job tool for people and agents, with site limits</text>
+
+  <rect x="344" y="497" width="442" height="62" rx="6" fill="#FFFFFF" stroke="#9DB0CE"/>
+  <text x="358" y="522" font-size="18" font-weight="bold" fill="#0F172A">Files</text>
+  <text x="358" y="545" font-size="15" fill="#5E6880">your folders, shared storage, cloud drive</text>
+
+  <rect x="344" y="567" width="442" height="62" rx="6" fill="#FFFFFF" stroke="#9DB0CE"/>
+  <text x="358" y="592" font-size="18" font-weight="bold" fill="#0F172A">My HIBU</text>
+  <text x="358" y="615" font-size="15" fill="#5E6880">sessions, usage, data and storage, AI agent</text>
+
+  <rect x="345" y="638" width="440" height="124" rx="6" fill="#FFFFFF" stroke="#0F2E5A" stroke-width="3.5"/>
+  <text x="360" y="666" font-size="18" font-weight="bold" fill="#0F172A">AI agent sessions</text>
+  <text x="360" y="691" font-size="15" fill="#5E6880">Claude Code, Codex, Qwen Code, OpenCode</text>
+  <text x="360" y="714" font-size="15" fill="#5E6880">a terminal in the browser, one per user</text>
+  <text x="360" y="737" font-size="15" fill="#5E6880">2 CPUs, 4 GB; ends after 3 days, 14 at most</text>
+
+  <!-- ========== bottom row: directory, FORTH local ========== -->
+  <rect x="330" y="802" width="370" height="66" rx="8" fill="#FFFFFF" stroke="#1B4A8A" stroke-width="1.5"/>
+  <text x="346" y="829" font-size="18" font-weight="bold" fill="#0F172A">Institute directory (LDAP)</text>
+  <text x="346" y="852" font-size="15" fill="#5E6880">checks the login; the portal keeps no passwords</text>
+
+  <rect x="730" y="802" width="300" height="66" rx="8" fill="#FFFFFF" stroke="#5E6880" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="746" y="829" font-size="18" font-weight="bold" fill="#0F172A">FORTH local</text>
+  <text x="746" y="852" font-size="15" fill="#5E6880">the institute's own model: coming</text>
+
+  <!-- ========== cluster ========== -->
+  <rect x="940" y="132" width="330" height="324" rx="8" fill="#F0F5FC" stroke="#1B4A8A" stroke-width="1.5"/>
+  <path d="M940,168 V140 Q940,132 948,132 H1262 Q1270,132 1270,140 V168 Z" fill="#0F2E5A"/>
+  <text x="956" y="157" font-size="20" font-weight="bold" fill="#FFFFFF">HIBU cluster</text>
+
+  <rect x="954" y="178" width="302" height="36" rx="6" fill="#FFFFFF" stroke="#9DB0CE"/>
+  <text x="968" y="202" font-size="17" font-weight="bold" fill="#0F172A">Login node</text>
+
+  <rect x="954" y="226" width="302" height="140" rx="6" fill="#FFFFFF" stroke="#9DB0CE"/>
+  <text x="968" y="250" font-size="17" font-weight="bold" fill="#0F172A">Compute nodes</text>
+  <text x="968" y="271" font-size="15" fill="#5E6880">everything here is a Slurm job</text>
+  <rect x="968" y="282" width="82" height="30" rx="5" fill="#F0F5FC" stroke="#9DB0CE"/>
+  <text x="1009" y="302" font-size="15" text-anchor="middle" fill="#0F172A">Jupyter</text>
+  <rect x="1058" y="282" width="86" height="30" rx="5" fill="#F0F5FC" stroke="#9DB0CE"/>
+  <text x="1101" y="302" font-size="15" text-anchor="middle" fill="#0F172A">RStudio</text>
+  <rect x="1152" y="282" width="90" height="30" rx="5" fill="#F0F5FC" stroke="#9DB0CE"/>
+  <text x="1197" y="302" font-size="15" text-anchor="middle" fill="#0F172A">VS Code</text>
+  <rect x="968" y="322" width="130" height="30" rx="5" fill="#F0F5FC" stroke="#9DB0CE"/>
+  <text x="1033" y="342" font-size="15" text-anchor="middle" fill="#0F172A">Linux desktop</text>
+  <rect x="1106" y="322" width="136" height="30" rx="5" fill="#F0F5FC" stroke="#9DB0CE"/>
+  <text x="1174" y="342" font-size="15" text-anchor="middle" fill="#0F172A">heavy work</text>
+
+  <rect x="954" y="378" width="302" height="66" rx="6" fill="#FFFFFF" stroke="#9DB0CE"/>
+  <text x="968" y="404" font-size="17" font-weight="bold" fill="#0F172A">Scheduler (Slurm)</text>
+  <text x="968" y="427" font-size="15" fill="#5E6880">not changed for the portal</text>
+
+  <!-- ========== storage ========== -->
+  <rect x="940" y="478" width="330" height="104" rx="8" fill="#FFFFFF" stroke="#1B4A8A" stroke-width="1.5"/>
+  <text x="956" y="505" font-size="18" font-weight="bold" fill="#0F172A">Storage</text>
+  <text x="956" y="528" font-size="15" fill="#5E6880">home, work, shared lab storage,</text>
+  <text x="956" y="548" font-size="15" fill="#5E6880">reference data; the same for the</text>
+  <text x="956" y="568" font-size="15" fill="#5E6880">portal and the compute nodes</text>
+
+  <!-- ========== IMBB Cloud ========== -->
+  <rect x="940" y="632" width="330" height="68" rx="8" fill="#FFFFFF" stroke="#1B4A8A" stroke-width="1.5"/>
+  <text x="956" y="659" font-size="18" font-weight="bold" fill="#0F172A">IMBB Cloud (Nextcloud)</text>
+  <text x="956" y="682" font-size="15" fill="#5E6880">after you approve at the cloud itself</text>
+
+  <!-- ========== outside, right ========== -->
+  <rect x="1340" y="148" width="236" height="112" rx="8" fill="#F0F5FC"/>
+  <text x="1356" y="176" font-size="15" font-weight="bold" fill="#0F172A">Test install</text>
+  <text x="1356" y="199" font-size="15" fill="#5E6880">All the roles inside the</text>
+  <text x="1356" y="219" font-size="15" fill="#5E6880">institute are one desktop</text>
+  <text x="1356" y="239" font-size="15" fill="#5E6880">machine.</text>
+
+  <rect x="1340" y="558" width="236" height="88" rx="8" fill="#FFFFFF" stroke="#9DB0CE" stroke-width="1.5"/>
+  <text x="1356" y="586" font-size="18" font-weight="bold" fill="#0F172A">Other storage sites</text>
+  <text x="1356" y="609" font-size="15" fill="#5E6880">Dropbox, Google Drive,</text>
+  <text x="1356" y="629" font-size="15" fill="#5E6880">a NAS's own web page</text>
+
+  <rect x="1340" y="682" width="236" height="88" rx="8" fill="#FFFFFF" stroke="#9DB0CE" stroke-width="1.5"/>
+  <text x="1356" y="710" font-size="18" font-weight="bold" fill="#0F172A">AI providers</text>
+  <text x="1356" y="733" font-size="15" fill="#5E6880">online tools; each person</text>
+  <text x="1356" y="753" font-size="15" fill="#5E6880">uses their own account</text>
+
+  <!-- ========== connections ========== -->
+  <!-- own computer to login node -->
+  <path d="M262,196 H954" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
+  <text x="346" y="186" font-size="15" fill="#0F172A">hibu remote: the same job tools over SSH, no portal involved</text>
+
+  <!-- people to portal -->
+  <path d="M262,487 H330" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
+
+  <!-- apps run as Slurm jobs -->
+  <path d="M786,318 H954" fill="none" stroke="#1B4A8A" stroke-width="4.5" marker-end="url(#a-job)"/>
+  <text x="868" y="307" font-size="15" text-anchor="middle" fill="#0F172A">as Slurm jobs</text>
+
+  <!-- hibu submits jobs -->
+  <path d="M786,458 H926 V411 H954" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
+  <text x="812" y="449" font-size="15" fill="#0F172A">submits jobs</text>
+
+  <!-- files to storage -->
+  <path d="M786,513 H940" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
+  <!-- files to other storage sites: link only -->
+  <path d="M786,528 H905 V602 H1340" fill="none" stroke="#5E6880" stroke-width="2.5" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#a-plain)"/>
+  <!-- files to IMBB Cloud -->
+  <path d="M786,543 H860 V666 H940" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
+
+  <!-- agent to AI providers: data leaves the institute -->
+  <path d="M786,726 H1340" fill="none" stroke="#F08A3C" stroke-width="4" stroke-dasharray="12 7" marker-end="url(#a-out)"/>
+  <text x="826" y="749" font-size="15" fill="#0F172A">what the agent reads goes to the tool's provider</text>
+
+  <!-- agent to FORTH local: coming -->
+  <path d="M760,762 V802" fill="none" stroke="#5E6880" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#a-plain)"/>
+
+  <!-- portal to directory -->
+  <path d="M420,771 V802" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
+  <text x="434" y="792" font-size="15" fill="#0F172A">login check</text>
+
+  <!-- ========== legend ========== -->
+  <rect x="24" y="915" width="1552" height="102" rx="8" fill="#FFFFFF" stroke="#9DB0CE" stroke-width="1.5"/>
+
+  <path d="M48,948 H118" fill="none" stroke="#1B4A8A" stroke-width="4.5" marker-end="url(#a-job)"/>
+  <text x="134" y="954" font-size="17" fill="#0F172A">runs as a Slurm job, on the cluster</text>
+
+  <rect x="560" y="935" width="70" height="26" rx="5" fill="#FFFFFF" stroke="#0F2E5A" stroke-width="3.5"/>
+  <text x="646" y="954" font-size="17" fill="#0F172A">runs on the portal machine</text>
+
+  <path d="M1070,948 H1140" fill="none" stroke="#F08A3C" stroke-width="4" stroke-dasharray="12 7" marker-end="url(#a-out)"/>
+  <text x="1156" y="954" font-size="17" fill="#0F172A">data leaves the institute</text>
+
+  <path d="M48,988 H118" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
+  <text x="134" y="994" font-size="17" fill="#0F172A">uses, submits to or copies to and from</text>
+
+  <path d="M560,988 H630" fill="none" stroke="#5E6880" stroke-width="2.5" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#a-plain)"/>
+  <text x="646" y="994" font-size="17" fill="#0F172A">link only: opens the other site</text>
+
+  <rect x="1070" y="975" width="70" height="26" rx="5" fill="#FFFFFF" stroke="#5E6880" stroke-width="1.5" stroke-dasharray="7 5"/>
+  <text x="1156" y="994" font-size="17" fill="#0F172A">coming, not there yet</text>
+</svg>

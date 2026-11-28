@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Read-only diagnostics for the Open OnDemand install on cglab-2. Changes nothing.
-# Run as root:   sudo bash diagnose.sh [username]     (username defaults to apittis)
+# Run as root:   sudo bash diagnose.sh [username]     (username defaults to whoever ran sudo)
 # It prints the state of the portal services, the per-user web server of that user, and recent logs.
 # No passwords or secrets are printed.
 
 set -uo pipefail
-PUN_USER="${1:-apittis}"
+PUN_USER="${1:-${SUDO_USER:-root}}"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo."; exit 1; }
 
