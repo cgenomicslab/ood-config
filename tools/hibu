@@ -1531,10 +1531,15 @@ def agent_run():
         subprocess.run(["tmux", "-S", sock, "set-option", "-t", "agent", "pane-active-border-style", "fg=colour240"],
                        capture_output=True)
         # The window takes the size of the browser tab when someone opens the session; without this
-        # the panel would grow with it and take half the width.
-        keep = f"resize-pane -t agent:0.1 -x {PANEL_WIDTH}"
-        for hook in ("client-attached", "client-resized"):
-            subprocess.run(["tmux", "-S", sock, "set-hook", "-t", "agent", hook, keep], capture_output=True)
+        # the panel would grow with it and take half the width. On a narrow screen (a phone) the
+        # panel is hidden instead, since it would leave the agent a few columns; F2 still shows it.
+        # On a wide one it is shown again, also after F2, whenever the tab is opened or resized.
+        narrow = f"#{{e|<:#{{window_width}},{PANEL_WIDTH + 60}}}"
+        hide = "if-shell -F '#{window_zoomed_flag}' '' 'resize-pane -Z -t agent:0.0'"
+        show = f"resize-pane -t agent:0.1 -x {PANEL_WIDTH}"        # this also brings a hidden panel back
+        fit = f'if-shell -F "{narrow}" "{hide}" "{show}"'
+        for where in (["-t", "agent", "client-attached"], ["-w", "-t", "agent:0", "window-resized"]):
+            subprocess.run(["tmux", "-S", sock, "set-hook", *where, fit], capture_output=True)
     # Tell the system which process is the session, so the unit ends when the terminal program does.
     pid = subprocess.run(["tmux", "-S", str(_socket(user)), "display-message", "-p", "#{pid}"],
                          capture_output=True, text=True).stdout.strip()

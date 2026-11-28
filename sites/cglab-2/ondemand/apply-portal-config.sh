@@ -15,6 +15,7 @@
 #      and copies the branding (name, palettes, marks, landing page, login theme), our apps and the
 #      example notebooks (to /opt/hibu/notebooks) into folders owned by root. A folder that
 #      differs is first moved to /var/backups/ood-config/<date-time>/.
+#      Adds one line to Open OnDemand's terminal page so that a tap opens the keyboard on phones.
 #   5. regenerates the Apache and login-service configuration from ood_portal.yml
 #   6. restarts the login service and Apache, and stops the per-user web servers so they reload
 #   7. prints service state and tests the portal and login endpoints
@@ -188,6 +189,37 @@ for app in $SYSTEM_APPS; do
     stage_tree "$REPO/apps/$app" "/var/www/ood/apps/sys/$app"
 done
 place_trees
+
+# The terminal on phones and tablets: a tap did not open the keyboard. This is the one place where a
+# file of Open OnDemand's own package is changed (the terminal has no setting for it): one line is
+# added to its page, loading our shell-touch.js from the branding folder. The line carries the file's
+# checksum, so phones do not keep using an old copy. A package update puts the original page back;
+# running this script again adds the line again.
+SHELL_APP=/var/www/ood/apps/sys/shell
+SHELL_PAGE="$SHELL_APP/views/index.hbs"
+TOUCH_JS="$BRANDING/public/shell-touch.js"
+if [ -f "$SHELL_PAGE" ] && [ ! -L "$SHELL_PAGE" ] && [ -r "$TOUCH_JS" ] && grep -q 'javascripts/ood_shell\.2\.js"></script>' "$SHELL_PAGE"; then
+    TOUCH_SUM="$(sha256sum "$TOUCH_JS" | cut -c1-12)"
+    grep -v 'hibu/shell-touch\.js' "$SHELL_PAGE" \
+        | sed "/javascripts\/ood_shell\.2\.js\"><\/script>/a\\  <script src=\"/public/hibu/shell-touch.js?v=$TOUCH_SUM\"></script>" > "$STAGE/index.hbs"
+    if cmp -s "$STAGE/index.hbs" "$SHELL_PAGE"; then
+        echo "$SHELL_PAGE: unchanged"
+    else
+        mkdir -p "$BACKUPS$(dirname "$SHELL_PAGE")"
+        cp -p "$SHELL_PAGE" "$BACKUPS$SHELL_PAGE"
+        install -o root -g root -m 644 "$STAGE/index.hbs" "$SHELL_PAGE"
+        echo "$SHELL_PAGE: keyboard on touch screens added (old copy in $BACKUPS)"
+    fi
+else
+    echo "$SHELL_PAGE: not as expected, left alone (no keyboard on touch screens in the terminal)"
+fi
+# An earlier version of this script added the lines to the terminal's own script instead: taken out.
+SHELL_JS="$SHELL_APP/public/javascripts/ood_shell.2.js"
+if [ -f "$SHELL_JS" ] && [ ! -L "$SHELL_JS" ] && grep -q '^// HIBU-BEGIN$' "$SHELL_JS"; then
+    sed '/^\/\/ HIBU-BEGIN$/,/^\/\/ HIBU-END$/d' "$SHELL_JS" > "$STAGE/ood_shell.js"
+    install -o root -g root -m 644 "$STAGE/ood_shell.js" "$SHELL_JS"
+    echo "$SHELL_JS: our lines removed (the file is the package's own again)"
+fi
 
 # The dashboard settings file goes in last, because it names the blocks and apps installed above.
 # It must be a real file owned by root: the portal ignores settings files not owned by root.
