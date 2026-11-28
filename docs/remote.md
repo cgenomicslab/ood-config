@@ -13,7 +13,8 @@ It is an MCP server, not a skill.
 
 - **MCP** (Model Context Protocol) is the common way agent programs load outside tools: the agent starts a small
   program and talks to it, and the program offers named tools with typed arguments (`job_submit`, `job_status`,
-  `job_log`, `job_cancel`, `queue`, `limits`, `cluster_rules` and a few more). Claude Code, Codex, Qwen Code and
+  `job_log`, `job_cancel`, `cluster_queue`, `cluster_limits`, `cluster_rules`, `my_usage`, `storage`,
+  `connected_storage`, `reference_data`). Claude Code, Codex, Qwen Code and
   OpenCode all support it, which is why one program serves all four.
 - **A skill** is a different thing: a folder of written instructions, sometimes with scripts, that one particular
   agent reads when a task matches. It is specific to that agent, and it tells the agent how to do something with
