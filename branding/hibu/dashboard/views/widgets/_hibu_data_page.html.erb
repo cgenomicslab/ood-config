@@ -5,6 +5,8 @@
     A cloud listed under [grant:*] in site.conf is connected by approval at the cloud itself; other
     storage elsewhere is only linked to ([link:*]). No password is typed into the portal; for a
     connected cloud it keeps the key the cloud issued, in the user's own rclone file.
+    A NAS listed under [nas:*] has accounts of its own: each person connects theirs with a key the
+    portal makes (hibu storage nas-*), adds its public half at the NAS, and chooses a folder to see.
     Connections made through the portal can be removed with a link back to this page carrying a
     one-time code, as on the AI agent page; ones a user made with rclone are only listed. %>
 <%-
@@ -23,6 +25,16 @@
       stale = true                  # a button from an older view of this page (another tab, a reload)
     end
   end
+  nas_done = nil
+  if params[:do].to_s.start_with?('nas-') && params[:name].present?
+    if session[:hibu_data_code].present? &&
+       ActiveSupport::SecurityUtils.secure_compare(params[:code].to_s, session[:hibu_data_code].to_s)
+      nas_done = HibuUsage.storage_nas(params[:do].to_s.sub('nas-', ''), params[:name],
+                                       user: params[:user], path: params[:path], name: params[:as])
+    else
+      stale = true
+    end
+  end
   session[:hibu_data_code] = SecureRandom.hex(16)
   code      = session[:hibu_data_code]
   places    = HibuUsage.storage
@@ -31,6 +43,13 @@
   connected = linked.fetch('connected', [])
   links     = HibuUsage.storage_links
   grants    = linked.fetch('grants', [])
+  nases     = linked.fetch('nas', [])
+  here      = custom_pages_path(page_code: 'data')
+  # Looking through one NAS's folders to choose one: ?nas=KEY&path=/...
+  browse    = nil
+  if params[:nas].present? && nases.any? { |n| n['key'] == params[:nas] && n['verified'] }
+    browse = HibuUsage.storage_nas('folders', params[:nas], path: params[:path])
+  end
   remote_on = defined?(::Configuration) && ::Configuration.respond_to?(:remote_files_enabled?) &&
               ::Configuration.remote_files_enabled?
 -%>
@@ -47,6 +66,13 @@
   <div class="alert alert-info"><%= granted['note'] %></div>
 <%- elsif granted && granted['connected'] -%>
   <div class="alert alert-success"><%= granted['note'] %> Use <em>Help, Restart Web Server</em> once to see it in the Files menu.</div>
+<%- end -%>
+<%- if nas_done && nas_done['error'] -%>
+  <div class="alert alert-warning"><%= nas_done['error'] %></div>
+<%- elsif nas_done && nas_done['connected'] -%>
+  <div class="alert alert-success"><%= nas_done['note'] %> Use <em>Help, Restart Web Server</em> once to see it in the Files menu.</div>
+<%- elsif nas_done && nas_done['note'] -%>
+  <div class="alert <%= nas_done['verified'] == false && params[:do] == 'nas-check' ? 'alert-warning' : 'alert-info' %>"><%= nas_done['note'] %></div>
 <%- end -%>
 <%- if removed -%>
   <div class="alert <%= removed[1] ? 'alert-success' : 'alert-warning' %>"><%= removed[0] %></div>
@@ -105,6 +131,125 @@
         withdraw the approval at the cloud at any time (Security, Devices &amp; sessions).</p>
       <%= link_to "Connect #{g['label']}", custom_pages_path(page_code: 'data', do: 'grant-start', name: g['key'], code: code),
                   class: 'btn btn-primary btn-sm' %>
+    <%- end -%>
+  </div>
+</div>
+<%- end -%>
+
+<%- nases.each do |n| -%>
+<div class="card mb-4 hibu-card" id="nas-<%= n['key'] %>">
+  <div class="card-header"><%= n['label'] %></div>
+  <div class="card-body">
+    <%- if !n['has_key'] -%>
+      <p class="mb-2"><%= n['note'] %> Connect it with your own account there to see its folders in Files and copy
+        between them and your folders here. No password is typed into this portal: it makes a key for you, you add
+        the key to your account at the NAS, and you can take it away there at any time.</p>
+      <form method="get" action="<%= here %>" class="row g-2 align-items-end">
+        <input type="hidden" name="do" value="nas-start"><input type="hidden" name="name" value="<%= n['key'] %>">
+        <input type="hidden" name="code" value="<%= code %>">
+        <div class="col-sm-5 col-md-4">
+          <label class="form-label small mb-1" for="nas-user-<%= n['key'] %>">Your user name at <%= n['label'] %></label>
+          <input class="form-control form-control-sm" id="nas-user-<%= n['key'] %>" name="user" value="<%= n['suggest_user'] %>"
+                 autocapitalize="none" autocorrect="off" spellcheck="false" required>
+        </div>
+        <div class="col-auto"><button class="btn btn-primary btn-sm" type="submit">Make a key</button></div>
+      </form>
+    <%- elsif !n['verified'] -%>
+      <p class="mb-2">This is your key for <%= n['label'] %>, for the account <strong><%= n['user'] %></strong>.
+        It has to be added to that account at the NAS.</p>
+      <textarea class="form-control form-control-sm font-monospace mb-2" rows="3" readonly
+                aria-label="Your key"><%= n['public_key'] %></textarea>
+      <%- home = n['home_here'] -%>
+      <%- if home -%>
+        <%- if home['placed'] -%>
+          <p class="mb-2 text-success">The key is in your home folder at the NAS.</p>
+        <%- else -%>
+          <p class="mb-2">Your home folder at the NAS is also available on this machine, so the portal can add the
+            key there for you.</p>
+          <p class="mb-2"><%= link_to 'Add the key to my NAS home', custom_pages_path(page_code: 'data', do: 'nas-place', name: n['key'], code: code),
+                                       class: 'btn btn-primary btn-sm' %></p>
+        <%- end -%>
+        <%- if home['open'] -%>
+          <div class="alert alert-warning py-2 small">
+            Your home folder at the NAS can be written to by others. The NAS ignores keys as long as that is so.
+            Closing it changes the top of the folder only: others can still read it, the folders inside keep their
+            permissions, and on a Synology the folder's own permission list is replaced for that one folder.
+            <div class="mt-2"><%= link_to 'Close the top of my NAS home to writing by others',
+                                          custom_pages_path(page_code: 'data', do: 'nas-close-home', name: n['key'], code: code),
+                                          class: 'btn btn-outline-secondary btn-sm' %></div>
+          </div>
+        <%- end -%>
+      <%- else -%>
+        <ol class="mb-2">
+          <li>Log in to the NAS in your browser and open your <em>home</em> folder (File Station).</li>
+          <li>Make a folder called <code>.ssh</code> in it, and in that a file called <code>authorized_keys</code>
+            that contains the line above, exactly, and nothing else.</li>
+          <li>Come back here and press Check.</li>
+        </ol>
+        <p class="small text-muted mb-2">If the NAS still refuses the key, its administrator has to prepare your
+          account once (file transfer over SSH allowed, and a home folder others cannot write to).</p>
+      <%- end -%>
+      <div class="d-flex flex-wrap gap-3">
+        <%= link_to 'Check', custom_pages_path(page_code: 'data', do: 'nas-check', name: n['key'], code: code),
+                    class: 'btn btn-primary btn-sm' %>
+        <%= link_to 'Start again', custom_pages_path(page_code: 'data', do: 'nas-reset', name: n['key'], code: code),
+                    class: 'btn btn-outline-secondary btn-sm' %>
+      </div>
+      <%- if n['fingerprint'].present? -%>
+        <p class="small text-muted mt-2 mb-0">The NAS identified itself as <%= n['fingerprint'] %>.</p>
+      <%- end -%>
+    <%- else -%>
+      <p class="mb-2"><span class="text-success">Your key is accepted at <%= n['label'] %>, as <%= n['user'] %>.</span>
+        <%- if n['views'].empty? -%>
+          Choose a folder to connect. It then opens in Files like a folder.
+        <%- else -%>
+          Connected: <%= n['views'].join(', ') %> (listed below, where each can be removed).
+        <%- end -%>
+        A connected folder is a view: it sets where Files starts. What you may see is decided by your account at the NAS.</p>
+      <%- if browse && params[:nas] == n['key'] -%>
+        <%- if browse['error'] -%>
+          <div class="alert alert-warning py-2"><%= browse['error'] %></div>
+          <%= link_to 'Back to the top', custom_pages_path(page_code: 'data', nas: n['key'], path: '/', anchor: "nas-#{n['key']}"), class: 'btn btn-outline-secondary btn-sm' %>
+        <%- else -%>
+          <div class="border rounded p-2 mb-2">
+            <div class="mb-2">Folder: <strong class="hibu-path"><%= browse['path'] %></strong>
+              <%- if browse['parent'] -%>
+                · <%= link_to 'up', custom_pages_path(page_code: 'data', nas: n['key'], path: browse['parent'], anchor: "nas-#{n['key']}") %>
+              <%- end -%>
+            </div>
+            <%- if browse['folders'].blank? -%>
+              <p class="text-muted small mb-2">No folders inside this one.</p>
+            <%- else -%>
+              <div class="d-flex flex-wrap gap-2 mb-2">
+                <%- browse['folders'].each do |f| -%>
+                  <%= link_to f, custom_pages_path(page_code: 'data', nas: n['key'], path: File.join(browse['path'], f), anchor: "nas-#{n['key']}"),
+                              class: 'btn btn-outline-primary btn-sm' %>
+                <%- end -%>
+              </div>
+              <%- if browse['more'].to_i > 0 -%><p class="small text-muted mb-2">and <%= browse['more'] %> more, not shown.</p><%- end -%>
+            <%- end -%>
+            <form method="get" action="<%= here %>" class="row g-2 align-items-end">
+              <input type="hidden" name="do" value="nas-connect"><input type="hidden" name="name" value="<%= n['key'] %>">
+              <input type="hidden" name="code" value="<%= code %>"><input type="hidden" name="path" value="<%= browse['path'] %>">
+              <div class="col-sm-5 col-md-4">
+                <label class="form-label small mb-1" for="nas-as-<%= n['key'] %>">Name in Files (optional)</label>
+                <input class="form-control form-control-sm" id="nas-as-<%= n['key'] %>" name="as" pattern="[a-z][a-z0-9-]{0,30}"
+                       placeholder="lower-case letters, digits, dashes" autocapitalize="none" autocorrect="off" spellcheck="false">
+              </div>
+              <div class="col-auto"><button class="btn btn-primary btn-sm" type="submit">Connect this folder</button></div>
+            </form>
+          </div>
+        <%- end -%>
+      <%- else -%>
+        <div class="d-flex flex-wrap gap-3">
+          <%= link_to(n['views'].empty? ? 'Choose a folder' : 'Connect another folder',
+                      custom_pages_path(page_code: 'data', nas: n['key'], path: '/', anchor: "nas-#{n['key']}"), class: 'btn btn-primary btn-sm') %>
+          <%- if n['views'].empty? -%>
+            <%= link_to 'Start again', custom_pages_path(page_code: 'data', do: 'nas-reset', name: n['key'], code: code),
+                        class: 'btn btn-outline-secondary btn-sm' %>
+          <%- end -%>
+        </div>
+      <%- end -%>
     <%- end -%>
   </div>
 </div>

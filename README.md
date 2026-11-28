@@ -29,6 +29,7 @@ The only site so far is `sites/cglab-2`, a test install on a lab desktop with a 
   be decided and adapted first.
 - [docs/lessons.md](docs/lessons.md): what went wrong on the test install and what to do about it elsewhere.
 - [docs/remote.md](docs/remote.md): for users, the cluster's job tools from an agent on their own computer.
+- [docs/nas.md](docs/nas.md): connecting a NAS with one's own account there: for users, and for whoever runs the NAS.
 
 ## Installing on cglab-2
 

@@ -228,7 +228,7 @@ else
 fi
 
 echo "== C. Remote desktop"
-apt-get install -y xfce4 xfce4-terminal dbus-x11 ncat tmux git unzip
+apt-get install -y xfce4 xfce4-terminal dbus-x11 ncat tmux git unzip openssh-client
 if [ -x /opt/TurboVNC/bin/vncserver ]; then
     echo "TurboVNC already installed, keeping it."
 else

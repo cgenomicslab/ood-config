@@ -160,6 +160,16 @@ the shared-environment Jupyter and from a terminal, not from the container one.
 - Conda environments in home folders fill quotas quickly. Shared environments and container images in a shared
   place are the answer to offer first.
 
+**A NAS with its own accounts: a key per person, not a mount and not a password.** A mount needs the same
+user numbers on both sides; a cluster with its own directory will not have them. A password would have to be
+stored. Synology offers neither an approval step like the cloud's nor tokens rclone can use, but its SFTP
+service accepts keys, and the account at the NAS then decides what is seen. Three things cost time: a Synology
+home folder carries the NAS's own permission list, the SSH service treats that as "writable by everyone" and
+silently ignores the key until someone runs `chmod 755` on the folder (the File Station dialog cannot do it);
+File Station cannot create a text file, so placing the key is awkward without a mount; and rclone refused the
+connection with "knownhosts: key mismatch" until the connection was pinned to the one host key type recorded.
+See [nas.md](nas.md).
+
 ## Working method
 
 - Every script can be run twice, keeps a dated backup of what it replaces, checks its host, and ends with a

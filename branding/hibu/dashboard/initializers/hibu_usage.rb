@@ -113,6 +113,49 @@ module HibuUsage
     { 'error' => 'That did not work.' }
   end
 
+  # Connect a NAS with a key ("hibu storage nas-STEP KEY"): start (make the key; needs user:),
+  # place and close-home (where the NAS's homes are mounted here), check, folders (path:),
+  # connect (path:, name:), reset. Returns hibu's answer, or { 'error' => sentence }.
+  NAS_STEPS = %w[start place close-home check folders connect reset].freeze
+
+  def storage_nas(step, key, user: nil, path: nil, name: nil)
+    return { 'error' => 'That is not a storage name.' } unless key.to_s.match?(/\A[a-z][a-z0-9-]{0,30}\z/) &&
+                                                                 NAS_STEPS.include?(step.to_s)
+
+    args = ['storage', "nas-#{step}", key.to_s]
+    if step.to_s == 'start'
+      return { 'error' => 'Give your user name at the NAS.' } unless user.to_s.match?(/\A[A-Za-z_][A-Za-z0-9._@-]{0,63}\z/)
+
+      args << "--user=#{user}"
+    end
+    if %w[folders connect].include?(step.to_s)
+      path = path.to_s.empty? ? '/' : path.to_s
+      return { 'error' => 'That is not a folder path.' } unless path.start_with?('/') && path.length <= 1000 &&
+                                                                 path !~ /[\x00-\x1f\x7f]/
+
+      args << "--path=#{path}"
+    end
+    if step.to_s == 'connect' && !name.to_s.strip.empty?
+      return { 'error' => 'The name must be lower-case letters, digits and dashes, starting with a letter.' } unless
+        name.to_s.strip.match?(/\A[a-z][a-z0-9-]{0,30}\z/)
+
+      args << "--name=#{name.to_s.strip}"
+    end
+    stdin, stdout, stderr, wait = Open3.popen3(HIBU, *args)
+    stdin.close
+    out = Thread.new { stdout.read rescue '' }
+    err = Thread.new { stderr.read rescue '' }
+    unless wait.join(75)
+      Process.kill('KILL', wait.pid) rescue nil
+      return { 'error' => 'The NAS did not answer in time. Try again.' }
+    end
+    return JSON.parse(out.value.to_s) if wait.value.success?
+
+    { 'error' => err.value.to_s.sub(/\Ahibu: /, '').strip[0, 500] }
+  rescue StandardError
+    { 'error' => 'That did not work.' }
+  end
+
   # Links to storage elsewhere, from the [link:NAME] sections of /etc/hibu/site.conf:
   # [{ label:, url:, note: }]. Only https addresses are taken.
   def storage_links

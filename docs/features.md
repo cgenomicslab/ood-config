@@ -64,6 +64,10 @@ Settings are in `sites/<machine>/agents/site.conf` (installed to `/etc/hibu`):
   then opens in Files like a folder, and files can be copied between it and the cluster. No password is typed
   into the portal. The key is kept in the person's own `~/.config/rclone/rclone.conf`, mode 600, scrambled but
   not encrypted: root on the machine can read it.
+- **`[nas:*]`**: a NAS or server with accounts of its own (a lab's Synology), which each person connects with
+  their own account there, over SFTP with a key the portal makes for them. They add the key's public half at the
+  NAS, choose a folder, and it opens in Files. No password; the NAS decides what the account sees; `groups`
+  limits who is offered which NAS. Steps for users and for the NAS's administrator are in [nas.md](nas.md).
 - **`[link:*]`**: plain links to other services (a NAS's web page, Dropbox, Google Drive), opened in a new tab.
 - **`reference.tsv`**: reference data on the machine (genomes, databases, datasets), shown on the *Data and
   storage* page and by `hibu reference`, so that people and agents use what is there.

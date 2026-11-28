@@ -53,8 +53,8 @@ hours: keep them at or below what the partition allows).
 **`branding/hibu/ondemand.d/hibu.yml`**: the Files menu (storage places of the machine), the cluster guide link
 in the Help menu, the portal's title.
 
-**`agents/site.conf`**: help contacts, storage places, the institute cloud, links, the R used for reports, the
-model slot. **`agents/limits.conf`**: job limits for `hibu` and the rules for agent sessions.
+**`agents/site.conf`**: help contacts, storage places, the institute cloud, each NAS people may connect with
+their own account ([nas.md](nas.md)), links, the R used for reports, the model slot. **`agents/limits.conf`**: job limits for `hibu` and the rules for agent sessions.
 **`agents/rules.md`**: what agents are told; rewrite the parts about partitions, storage and what is forbidden.
 **`agents/reference.tsv`**: reference data that are really on the machine.
 

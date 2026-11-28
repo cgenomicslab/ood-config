@@ -878,7 +878,7 @@ def storage_list(check=False, max_age=600):
                      "label": opts.get("hibu_label") or KINDS.get(kind, rtype),
                      "start": opts.get("hibu_start", "/"),
                      "hibu_offer": opts.get("hibu_offer", ""),       # empty: not connected through the portal
-                     "as": opts.get("user", ""),
+                     "as": opts.get("user") or opts.get("hibu_as", ""),
                      "openable": name not in RESERVED_REMOTES,
                      "ok": h.get("ok"), "status": h.get("status", "not checked yet"),
                      "checked": _when(h["checked"]) if h.get("checked") else None})
@@ -891,7 +891,7 @@ def storage_list(check=False, max_age=600):
         grants.append({**g, "connected": g["key"] in names, "waiting": fresh,
                        "approved": fresh and bool(pending.get("granted")), "open": link,
                        "as": next((r["as"] for r in rows if r["name"] == g["key"]), "")})
-    return {"connected": rows, "grants": grants,
+    return {"connected": rows, "grants": grants, "nas": [nas_status(o, options) for o in nas_offers()],
             "note": None if rows else "No storage connected. Connect one on the portal's Data and storage page."}
 
 
@@ -1109,6 +1109,399 @@ def storage_grant_finish(key):
     return {"connected": True, "name": key, "label": offer["label"], "as": user, "note": note}
 
 
+# ---- Connecting a NAS or another server with a key (SFTP) ------------------------------------------
+#
+# For storage that has accounts of its own, not the cluster's (a lab's Synology, another server).
+# The person's account there need not have the same name as here. No password is typed or kept:
+# this tool makes a key pair for the person and that NAS, the person adds the public half to their
+# account at the NAS (.ssh/authorized_keys in their home folder there), and from then on the NAS
+# decides what that account may see. Deleting the line at the NAS ends the connection.
+# A connected folder is a view: it sets where Files starts, not what the key can reach.
+# The NAS's own identity (host key) is recorded when the key is made and checked on every
+# connection; site.conf can state its fingerprint, and then nothing else is accepted.
+
+NAS_DIR = Path.home() / ".config" / "hibu" / "nas"
+NAS_USER = re.compile(r"[A-Za-z_][A-Za-z0-9._@-]{0,63}")
+NAS_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}")
+NAS_SAFE = re.compile(r"[A-Za-z0-9_./+-]+")          # what may stand in the connection line unquoted
+NAS_KEY_NOTE = "hibu-portal"
+
+
+def _nas_offer(key):
+    """The site's settings for one NAS: [nas:KEY] in site.conf."""
+    cfg = site_config()
+    if not STORAGE_NAME.fullmatch(str(key)) or key in RESERVED_REMOTES or not cfg.has_section(f"nas:{key}"):
+        raise HibuError(f"'{key}' is not a storage this site offers.")
+    n = cfg[f"nas:{key}"]
+    host, port = (n.get("host") or "").strip(), (n.get("port") or "22").strip()
+    if not NAS_HOST.fullmatch(host) or not port.isdigit() or not 0 < int(port) < 65536:
+        raise HibuError(f"The address of '{key}' in site.conf is not a host name and a port.")
+    groups = [g for g in re.split(r"[,\s]+", n.get("groups", "")) if g]
+    return {"key": key, "label": n.get("label", key), "host": host, "port": int(port), "note": n.get("note", ""),
+            "fingerprint": (n.get("fingerprint") or "").strip(), "groups": groups,
+            "home_here": (n.get("home_here") or "").strip()}
+
+
+def _my_groups():
+    import grp
+    names = set()
+    for gid in {os.getgid(), *os.getgroups()}:
+        try:
+            names.add(grp.getgrgid(gid).gr_name)
+        except KeyError:
+            pass
+    return names
+
+
+def nas_offers():
+    """The NAS entries of site.conf that are offered to this user (all, or those naming one of their groups)."""
+    cfg, out, mine = site_config(), [], None
+    for section in cfg.sections():
+        if not section.startswith("nas:"):
+            continue
+        try:
+            offer = _nas_offer(section[len("nas:"):])
+        except HibuError:
+            continue
+        if offer["groups"]:
+            mine = _my_groups() if mine is None else mine
+            if not mine & set(offer["groups"]):
+                continue
+        out.append(offer)
+    return out
+
+
+def _nas_offered(key):
+    offer = _nas_offer(key)
+    if offer["key"] not in {o["key"] for o in nas_offers()}:
+        raise HibuError(f"'{key}' is not a storage this site offers.")
+    return offer
+
+
+def _nas_files(key):
+    return {"key": NAS_DIR / key, "pub": NAS_DIR / f"{key}.pub", "hosts": NAS_DIR / f"{key}.known_hosts",
+            "state": NAS_DIR / f"{key}.json"}
+
+
+def _nas_state(key):
+    try:
+        state = json.loads(_nas_files(key)["state"].read_text())
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _nas_save(key, state):
+    fd, tmp = tempfile.mkstemp(dir=NAS_DIR, prefix=".state.")            # 0600
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps(state))
+    os.replace(tmp, _nas_files(key)["state"])
+
+
+def _nas_ready(key):
+    """The saved state if a key for this NAS exists, else None."""
+    files, state = _nas_files(key), _nas_state(key)
+    if state.get("user") and files["key"].is_file() and files["pub"].is_file() and files["hosts"].is_file():
+        return state
+    return None
+
+
+def _nas_options(offer, state):
+    files = _nas_files(offer["key"])
+    options = {"type": "sftp", "host": offer["host"], "port": str(offer["port"]), "user": state["user"],
+               "key_file": str(files["key"]), "known_hosts_file": str(files["hosts"]),
+               # No commands are run at the NAS, only file transfer: many allow nothing else.
+               "shell_type": "none"}
+    if state.get("algorithm"):
+        options["host_key_algorithms"] = state["algorithm"]
+    return options
+
+
+def _nas_rclone(offer, state, *args, timeout=30):
+    """One rclone call on the NAS, with a connection that exists only for that call."""
+    with tempfile.TemporaryDirectory() as scratch:
+        empty = Path(scratch) / "rclone.conf"
+        empty.touch(mode=0o600)
+        env = {**_env_remote(_nas_options(offer, state)), "RCLONE_CONFIG": str(empty)}
+        return _rclone(*args, *QUICK, env=env, timeout=timeout)
+
+
+def _nas_explain(err, code):
+    e = err.lower()
+    if "unable to authenticate" in e or "permission denied" in e or "no supported methods remain" in e:
+        return ("the NAS did not accept the key. Either the key is not in the file .ssh/authorized_keys of your "
+                "home folder there (one line, nothing else on it), or you gave another user name than your account "
+                "there, or that home folder can be written to by others: the NAS then ignores keys, and an "
+                "administrator of the NAS has to close it")
+    return _explain(err, code)
+
+
+def _nas_host_keys(offer):
+    """Ask the NAS for its identity and return (line for known_hosts, fingerprint, algorithm).
+    The ed25519 key if it has one. With a fingerprint in site.conf, only that one is accepted."""
+    try:
+        scan = subprocess.run(["ssh-keyscan", "-T", "6", "-p", str(offer["port"]), offer["host"]],
+                              capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        raise HibuError(f"{offer['label']} does not answer on port {offer['port']} from here.")
+    found = []
+    for line in scan.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and not line.startswith("#") and re.fullmatch(r"[a-z0-9@.-]+", parts[1]):
+            with tempfile.NamedTemporaryFile("w", suffix=".pub") as fh:
+                fh.write(line + "\n")
+                fh.flush()
+                shown = subprocess.run(["ssh-keygen", "-l", "-f", fh.name], capture_output=True, text=True)
+            m = re.search(r"(SHA256:[A-Za-z0-9+/]+)", shown.stdout)
+            if m:
+                found.append((line, m.group(1), parts[1]))
+    if not found:
+        raise HibuError(f"{offer['label']} does not answer on port {offer['port']} from here "
+                        f"(file transfer over SSH may be switched off there).")
+    if offer["fingerprint"]:
+        wanted = {f for f in re.split(r"[,\s]+", offer["fingerprint"]) if f}
+        found = [f for f in found if f[1] in wanted]
+        if not found:
+            raise HibuError(f"The server that answered as {offer['label']} is not the one this site knows "
+                            f"(its identity does not match site.conf). Nothing was done; tell the portal's help address.")
+    found.sort(key=lambda f: f[2] != "ssh-ed25519")
+    line, fingerprint, kind = found[0]
+    algorithm = "rsa-sha2-512 rsa-sha2-256 ssh-rsa" if kind == "ssh-rsa" else kind
+    return line, fingerprint, algorithm
+
+
+def _nas_dir():
+    NAS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    where = NAS_DIR.stat()
+    if NAS_DIR.is_symlink() or where.st_uid != os.getuid() or where.st_mode & 0o077:
+        raise HibuError(f"{NAS_DIR} is not yours alone; nothing was done. Fix it with: chmod 700 {shlex.quote(str(NAS_DIR))}")
+    if not NAS_SAFE.fullmatch(str(NAS_DIR)):
+        raise HibuError("Your home folder's path has characters this connection cannot be written with.")
+
+
+def _nas_home_here(offer, state):
+    """Where this NAS's home folder of the same account is mounted on this machine, if site.conf
+    says so and it really is this user's: {"path", "open" (others may write), "placed"}."""
+    if not offer["home_here"] or (state and state.get("user") != _me()):
+        return None
+    try:
+        path = Path(offer["home_here"].format(user=_me(), uid=os.getuid()))
+        info = path.lstat()
+    except (KeyError, IndexError, ValueError, OSError):
+        return None
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        return None
+    placed = False
+    try:
+        line = _nas_files(offer["key"])["pub"].read_text().split()
+        placed = len(line) >= 2 and any(
+            other.split()[:2] == line[:2] for other in (path / ".ssh" / "authorized_keys").read_text().splitlines())
+    except OSError:
+        pass
+    return {"path": str(path), "open": bool(info.st_mode & 0o022), "placed": placed}
+
+
+def _nas_forget(key):
+    """Delete this NAS's key from this machine. Where the NAS's home folder is mounted here, its line
+    is taken out of authorized_keys there as well. Returns what is left for the person to do, or None."""
+    left = (f"Also delete its line (it ends in {NAS_KEY_NOTE} ...) from .ssh/authorized_keys in your "
+            f"home folder at the NAS.")
+    try:
+        offer, state = _nas_offer(key), _nas_ready(key)
+        home = _nas_home_here(offer, state) if state else None
+        if home and home["placed"]:
+            mine = _nas_files(key)["pub"].read_text().split()[:2]
+            target = Path(home["path"]) / ".ssh" / "authorized_keys"
+            if not target.is_symlink() and target.lstat().st_uid == os.getuid():
+                keep = [line for line in target.read_text().splitlines() if line.split()[:2] != mine]
+                fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".authorized_keys.")       # 0600
+                with os.fdopen(fd, "w") as fh:
+                    fh.write("".join(line + "\n" for line in keep))
+                os.replace(tmp, target)
+                left = None
+    except (HibuError, OSError, IndexError):
+        pass
+    for f in _nas_files(key).values():
+        f.unlink(missing_ok=True)
+    return left
+
+
+def _nas_views(key, options=None):
+    options = _conf_sections() if options is None else options
+    return sorted(name for name, opts in options.items() if opts.get("hibu_offer") == f"nas:{key}")
+
+
+def nas_status(offer, options=None):
+    state = _nas_ready(offer["key"])
+    out = {"key": offer["key"], "label": offer["label"], "host": offer["host"], "note": offer["note"],
+           "has_key": bool(state), "user": (state or {}).get("user", ""), "suggest_user": _me(),
+           "verified": bool(state and state.get("verified")), "fingerprint": (state or {}).get("fingerprint", ""),
+           "public_key": "", "views": _nas_views(offer["key"], options),
+           "home_here": _nas_home_here(offer, state) if state else None}
+    if state:
+        try:
+            out["public_key"] = _nas_files(offer["key"])["pub"].read_text().strip()
+        except OSError:
+            pass
+    return out
+
+
+def storage_nas_start(key, user):
+    """Make the key for this person and this NAS (once), and record the NAS's identity."""
+    offer = _nas_offered(key)
+    user = (user or "").strip()
+    if not NAS_USER.fullmatch(user):
+        raise HibuError("Give your user name at the NAS (letters, digits, dot, dash, underscore).")
+    state = _nas_ready(key)
+    if state and state["user"] != user:
+        raise HibuError(f"A key for {offer['label']} exists already, for the account {state['user']}. "
+                        f"Use Start again first if you want another account.")
+    if not state:
+        if not shutil.which("ssh-keygen") or not shutil.which("ssh-keyscan"):
+            raise HibuError("The SSH tools (ssh-keygen, ssh-keyscan) are not installed on this machine.")
+        _nas_dir()
+        files = _nas_files(key)
+        line, fingerprint, algorithm = _nas_host_keys(offer)
+        for f in (files["key"], files["pub"]):
+            f.unlink(missing_ok=True)
+        made = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C",
+                               f"{NAS_KEY_NOTE} {_me()}@{socket.gethostname().split('.')[0]}", "-f", str(files["key"])],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if made.returncode != 0 or not files["pub"].is_file():
+            raise HibuError("The key could not be made.")
+        fd, tmp = tempfile.mkstemp(dir=NAS_DIR, prefix=".hosts.")
+        with os.fdopen(fd, "w") as fh:
+            fh.write(line + "\n")
+        os.replace(tmp, files["hosts"])
+        _nas_save(key, {"user": user, "verified": False, "fingerprint": fingerprint, "algorithm": algorithm,
+                        "started": int(time.time())})
+    return {**nas_status(offer), "note": f"A key for {offer['label']} is ready. Add it at the NAS, then press Check."}
+
+
+def storage_nas_place(key):
+    """Where the NAS's home folders are mounted here: write the key into the person's own."""
+    offer, state = _nas_offered(key), _nas_ready(key)
+    if not state:
+        raise HibuError("Make a key first.")
+    home = _nas_home_here(offer, state)
+    if not home:
+        raise HibuError("Your home folder at that NAS is not available on this machine; add the key at the NAS itself.")
+    if home["placed"]:
+        return {**nas_status(offer), "note": "The key is in place already."}
+    folder = Path(home["path"]) / ".ssh"
+    try:
+        if folder.is_symlink() or (folder.exists() and (not folder.is_dir() or folder.lstat().st_uid != os.getuid())):
+            raise HibuError(f"{folder} is not a folder of yours; the key was not written.")
+        folder.mkdir(mode=0o700, exist_ok=True)
+        target = folder / "authorized_keys"
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise HibuError(f"{target} is not an ordinary file; the key was not written.")
+        old = target.read_text() if target.exists() else ""
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(("" if not old or old.endswith("\n") else "\n") + _nas_files(key)["pub"].read_text().strip() + "\n")
+        os.chmod(folder, 0o700)
+        os.chmod(target, 0o600)
+    except OSError as e:
+        raise HibuError(f"The key could not be written to {folder}: {e.strerror}.")
+    return {**nas_status(offer), "note": "The key is in your home folder at the NAS. Press Check."}
+
+
+def storage_nas_close_home(key):
+    """Where the NAS's home folders are mounted here: stop others from writing to the top of the
+    person's own, which the NAS demands before it accepts a key. Folders inside are not touched."""
+    offer, state = _nas_offered(key), _nas_ready(key)
+    home = _nas_home_here(offer, state) if state else None
+    if not home:
+        raise HibuError("Your home folder at that NAS is not available on this machine.")
+    try:
+        path = Path(home["path"])
+        os.chmod(path, stat.S_IMODE(path.lstat().st_mode) & ~0o022)
+    except OSError as e:
+        raise HibuError(f"The permissions of {home['path']} could not be changed: {e.strerror}.")
+    return {**nas_status(offer), "note": "Others can no longer write to the top of your home folder at the NAS. Press Check."}
+
+
+def storage_nas_check(key):
+    """Try the key at the NAS."""
+    offer, state = _nas_offered(key), _nas_ready(key)
+    if not state:
+        raise HibuError("Make a key first.")
+    code, out, err = _nas_rclone(offer, state, "lsd", "hibutest:")
+    ok = code == 0
+    if ok != bool(state.get("verified")):
+        _nas_save(key, {**state, "verified": ok})
+    if ok:
+        return {**nas_status(offer), "verified": True,
+                "note": f"{offer['label']} accepted the key for {state['user']}. Now choose a folder to connect."}
+    return {**nas_status(offer), "verified": False, "note": f"Not yet: {_nas_explain(err, code)}."}
+
+
+def _nas_path(path):
+    import posixpath
+    path = str(path or "/")
+    if not path.startswith("/") or len(path) > 1000 or any(ord(c) < 32 or ord(c) == 127 for c in path):
+        raise HibuError("That is not a folder path.")
+    return posixpath.normpath(path).replace("//", "/")
+
+
+def storage_nas_folders(key, path="/"):
+    """The folders at one place of the NAS, as the person's account there sees them."""
+    import posixpath
+    offer, state = _nas_offered(key), _nas_ready(key)
+    if not state or not state.get("verified"):
+        raise HibuError("The key has not been accepted by the NAS yet. Press Check first.")
+    path = _nas_path(path)
+    code, out, err = _nas_rclone(offer, state, "lsf", "--dirs-only", "--max-depth", "1", f"hibutest:{path}")
+    if code != 0:
+        raise HibuError(f"{offer['label']} could not show {path}: {_nas_explain(err, code)}.")
+    folders = sorted((line[:-1] for line in out.splitlines() if line.endswith("/") and len(line) > 1), key=str.lower)
+    return {"key": key, "label": offer["label"], "path": path,
+            "parent": None if path == "/" else posixpath.dirname(path) or "/",
+            "folders": folders[:500], "more": max(0, len(folders) - 500)}
+
+
+def storage_nas_connect(key, path="/", name=None):
+    """Connect one folder of the NAS: it then opens in Files under its own name. A view only."""
+    offer, state = _nas_offered(key), _nas_ready(key)
+    if not state or not state.get("verified"):
+        raise HibuError("The key has not been accepted by the NAS yet. Press Check first.")
+    path = _nas_path(path)
+    if name is None or not str(name).strip():
+        last = re.sub(r"[^a-z0-9]+", "-", path.rsplit("/", 1)[-1].lower()).strip("-")
+        name = key if path == "/" else f"{key}-{last}"[:31].rstrip("-")
+    name = str(name).strip()
+    if not STORAGE_NAME.fullmatch(name) or name in RESERVED_REMOTES:
+        raise HibuError("The name must be lower-case letters, digits and dashes, starting with a letter (at most 31).")
+    if name in _remote_types():
+        raise HibuError(f"A storage called {name} exists already. Choose another name.")
+    options = _nas_options(offer, state)
+    for k in ("host", "user", "key_file", "known_hosts_file"):
+        if not NAS_SAFE.fullmatch(options[k].replace("@", "")):
+            raise HibuError("The connection has a value with characters that cannot be written safely; nothing was saved.")
+    code, out, err = _nas_rclone(offer, state, "lsd", f"hibutest:{path}")
+    if code != 0:
+        raise HibuError(f"{offer['label']} could not open {path}: {_nas_explain(err, code)}.")
+    settings = ",".join(f"{k}={v}" for k, v in options.items() if k != "type")
+    _write_remote(name, {"type": "alias", "remote": f":sftp,{settings}:{path}", "hibu_offer": f"nas:{key}",
+                         "hibu_label": offer["label"] + ("" if path == "/" else f", {path}"),
+                         "hibu_start": "/", "hibu_as": state["user"]})
+    return {"connected": True, "name": name, "label": offer["label"], "as": state["user"], "path": path,
+            "note": f"{path} at {offer['label']} is connected as {name}. It opens in Files like a folder."}
+
+
+def storage_nas_reset(key):
+    """Throw the key for this NAS away, to start again. Not while folders are still connected with it."""
+    offer = _nas_offered(key)
+    views = _nas_views(key)
+    if views:
+        raise HibuError(f"Still connected with this key: {', '.join(views)}. Remove them first.")
+    left = _nas_forget(key)
+    return {**nas_status(offer), "note": f"The key for {offer['label']} is gone from this machine"
+                                         + (". If you had added it at the NAS: " + left[0].lower() + left[1:] if left
+                                            else ", and from your home folder at the NAS.")}
+
+
 def storage_disconnect(name):
     """Forget a connected storage on this machine. The password or authorisation is not revoked at
     the provider: the result says where to do that."""
@@ -1121,6 +1514,14 @@ def storage_disconnect(name):
     code, out, err = _rclone("config", "delete", name, timeout=15)
     if code != 0:
         raise HibuError(f"rclone could not remove it: {err.strip()[-200:]}")
+    offer = opts[name].get("hibu_offer", "")
+    if offer.startswith("nas:"):
+        key = offer[len("nas:"):]
+        if STORAGE_NAME.fullmatch(key) and not _nas_views(key):
+            left = _nas_forget(key)
+            return {"disconnected": name, "revoke": "That was the last folder of this NAS, so its key is gone from "
+                    "this machine too" + (". " + left if left else ", and from your home folder at the NAS.")}
+        return {"disconnected": name, "revoke": None}
     revoke = {"nextcloud": "Also delete its app password in Nextcloud: Settings > Security > Devices & sessions.",
               "drive": "Also remove rclone's access in your Google account: Security > Third-party connections.",
               "onedrive": "Also remove the app's access in your Microsoft account (My Apps / account privacy settings).",
@@ -2479,6 +2880,21 @@ def main():
     r.add_argument("--again", action="store_true", help="drop a request that is waiting and make a new one")
     r = ss.add_parser("grant-finish", help="step 2, after pressing Grant at the cloud")
     r.add_argument("key")
+    for step, text in (("nas-start", "connect a NAS with a key: step 1, make the key"),
+                       ("nas-place", "write the key into your NAS home, where that is mounted here"),
+                       ("nas-close-home", "stop others writing to the top of your NAS home, where that is mounted here"),
+                       ("nas-check", "step 2, try the key at the NAS"),
+                       ("nas-folders", "the folders at the NAS, to choose from"),
+                       ("nas-connect", "step 3, connect one folder: it then opens in Files"),
+                       ("nas-reset", "throw the key away, to start again")):
+        r = ss.add_parser(step, help=text)
+        r.add_argument("key")
+        if step == "nas-start":
+            r.add_argument("--user", required=True, help="your user name at the NAS")
+        if step in ("nas-folders", "nas-connect"):
+            r.add_argument("--path", default="/", help="folder at the NAS (default: the top)")
+        if step == "nas-connect":
+            r.add_argument("--name", help="the name it gets in Files")
     s = sub.add_parser("transfer", help="copy between two places as a batch job; never deletes, and replaces "
                                         "nothing unless --replace-changed is given")
     s.add_argument("src", help="NAME:folder or /full/path")
@@ -2574,7 +2990,14 @@ def main():
             result = {"list": lambda: storage_list(a.check),
                       "disconnect": lambda: storage_disconnect(a.name),
                       "grant-start": lambda: storage_grant_start(a.key, a.again),
-                      "grant-finish": lambda: storage_grant_finish(a.key)}[a.storage_cmd]()
+                      "grant-finish": lambda: storage_grant_finish(a.key),
+                      "nas-start": lambda: storage_nas_start(a.key, a.user),
+                      "nas-place": lambda: storage_nas_place(a.key),
+                      "nas-close-home": lambda: storage_nas_close_home(a.key),
+                      "nas-check": lambda: storage_nas_check(a.key),
+                      "nas-folders": lambda: storage_nas_folders(a.key, a.path),
+                      "nas-connect": lambda: storage_nas_connect(a.key, a.path, a.name),
+                      "nas-reset": lambda: storage_nas_reset(a.key)}[a.storage_cmd]()
             print(json.dumps(result, indent=1, ensure_ascii=False))
             return 0
         if a.cmd == "transfer":

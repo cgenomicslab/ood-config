@@ -22,6 +22,12 @@
           <li><strong>When a session ends,</strong> unsaved work in it is lost. Save to your folders, not inside the app.</li>
           <li><strong>Files.</strong> <em>Files</em> opens your folders: upload, download, edit, move.
             <%= link_to 'Where to keep what', custom_pages_path(page_code: 'data') %>.</li>
+          <li><strong>Your storage elsewhere.</strong> On <%= link_to 'Data and storage', custom_pages_path(page_code: 'data') %>
+            you connect the institute cloud, or a NAS where you have an account, and it opens in <em>Files</em> like a
+            folder. No password is typed here. For a NAS: press <em>Make a key</em>, add the line it shows to the file
+            <code>.ssh/authorized_keys</code> in your home folder at the NAS, press <em>Check</em>, choose a folder,
+            then <em>Help, Restart Web Server</em> once. If the NAS refuses the key, its administrator has to
+            prepare your account there once.</li>
           <li><strong>AI agent.</strong> <%= link_to 'The AI agent page', custom_pages_path(page_code: 'agent') %> starts an
             agent in one of your folders. It keeps running when you close the browser, ends after a few days unless
             you renew it, and needs your own account with the tool.</li>
