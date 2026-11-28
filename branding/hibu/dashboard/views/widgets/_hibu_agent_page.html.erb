@@ -139,3 +139,25 @@
   <%- end -%>
   <div class="card-footer small text-muted">Jobs the agents submitted are in the Usage page, with all other jobs.</div>
 </div>
+
+<%# For people who run an agent on their own computer. SITE: the host is the address people use for
+    this portal, which on this machine is also where they log in with SSH; on a cluster with a
+    separate login node, put that node's name here. %>
+<%- ssh_host = request.host; ssh_user = Etc.getpwuid(Process.uid).name -%>
+<details class="mb-4">
+  <summary>From your own computer</summary>
+  <div class="mt-2">
+    <p class="mb-2">An agent on your laptop can use the same job tools over your own SSH login, without the portal.
+      Linux or macOS, on the institute network. In a terminal there, once:</p>
+<pre class="small mb-2"><code>mkdir -p ~/bin
+scp <%= ssh_user %>@<%= ssh_host %>:/usr/local/bin/hibu ~/bin/hibu
+chmod +x ~/bin/hibu
+~/bin/hibu remote add hibu <%= ssh_host %> --user <%= ssh_user %></code></pre>
+    <p class="mb-2">Then, each time, log in and start a new session of your agent:</p>
+<pre class="small mb-2"><code>~/bin/hibu remote login hibu
+~/bin/hibu remote logout hibu     # when you are done</code></pre>
+    <p class="small text-muted mb-0">While you are logged in, anything running as you on that computer, the agent
+      included, can run any command here as you. The tools are a convenience for the agent, not a limit on it.
+      What the agent reads is sent to its provider. Log out when you finish.</p>
+  </div>
+</details>

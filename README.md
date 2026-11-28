@@ -28,6 +28,7 @@ The only site so far is `sites/cglab-2`, a test install on a lab desktop with a 
 - [docs/another-machine.md](docs/another-machine.md): installing on a new machine, step by step, with what has to
   be decided and adapted first.
 - [docs/lessons.md](docs/lessons.md): what went wrong on the test install and what to do about it elsewhere.
+- [docs/remote.md](docs/remote.md): for users, the cluster's job tools from an agent on their own computer.
 
 ## Installing on cglab-2
 

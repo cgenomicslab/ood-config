@@ -129,7 +129,7 @@ The numbers are in `[agents]` in `limits.conf`; `install-agents.sh` installs the
 `hibu agent`, `hibu agent --renew`, `--stop`, `--status`, and `hibu agents`. The limits are strict only on a
 machine people cannot otherwise log in to.
 
-**From your own computer.** `hibu remote add NAME HOST` makes a cluster's job tools available to the agents on a
+**From your own computer** (how-to for users: [remote.md](remote.md)). `hibu remote add NAME HOST` makes a cluster's job tools available to the agents on a
 laptop or another server: it registers a tool server `hibu-NAME` whose calls are passed to `hibu mcp` on the
 cluster over SSH. Only `hibu` is needed on both sides (on the cluster it can live in your own `~/bin`; then add
 `--hibu bin/hibu`). Linux and macOS only. A cluster that asks for a password and a one-time code is logged in to
