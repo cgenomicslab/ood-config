@@ -1,9 +1,26 @@
 # Sourced by the job before JupyterLab starts. It must set $port and $password,
 # which the portal uses to connect the browser to the session. $host is already set.
+<%-
+  require "shellwords"
+  notebook     = context.notebook.to_s.strip
+  notebook_dir = context.notebook_dir.to_s.strip
+-%>
 
 # SITE: the portal's address as the browser sees it. Jupyter accepts requests from pages at this
 # address only.
 PORTAL_ORIGIN="https://139.91.66.55"
+# The portal passes its own name on as the request's Host, so Jupyter has to accept that name
+# (it refuses names it does not know, as a protection against a kind of web attack). A name can
+# be listed. A bare number address, as on this test machine, cannot: Jupyter then only offers to
+# switch the check off, which is acceptable here because it listens on this machine only, asks
+# for the session's token, and takes requests from the portal's pages only.
+PORTAL_HOST="${PORTAL_ORIGIN#*://}"
+PORTAL_HOST="${PORTAL_HOST%%[:/]*}"
+if [[ "$PORTAL_HOST" =~ ^[0-9.]+$ || "$PORTAL_HOST" == *:* ]]; then
+  ALLOW_REMOTE_ACCESS="True"
+else
+  ALLOW_REMOTE_ACCESS="False"
+fi
 
 port=$(find_port)
 
@@ -16,19 +33,45 @@ export bind_addr="${bind_addr:-0.0.0.0}"
 # One-time token for this session. The "Connect" button opens JupyterLab with it.
 password="$(create_passwd 32)"
 
+# The example notebook, if one was chosen: the user's own copy, made the first time only
+# (hibu notebook get never replaces anything). It sets nb_state (new/existing), nb_folder,
+# nb_root (the folder JupyterLab shows) and nb_lab_path (what the Connect button opens).
+# lab_path, nb_state and nb_folder_url are passed to the Connect button (submit.yml.erb).
+lab_path="lab"
+nb_state="none"
+nb_folder_url=""
+NB_ID=<%= Shellwords.escape(notebook) %>
+NB_TO=<%= Shellwords.escape(notebook_dir.empty? ? "~/notebooks" : notebook_dir) %>
+NB_TO="${NB_TO/#\~/$HOME}"
+export JUPYTER_ROOT="${HOME}"
+if [[ -n "$NB_ID" && "$NB_ID" != "none" ]]; then
+  if nb_out="$(/usr/local/bin/hibu notebook get --to "$NB_TO" --root "$HOME" --shell -- "$NB_ID")"; then
+    eval "$nb_out"
+    lab_path="$nb_lab_path"
+    JUPYTER_ROOT="$nb_root"
+    [[ "$JUPYTER_ROOT" == "$HOME" ]] || echo "Your copy is outside your home folder, so JupyterLab shows $JUPYTER_ROOT."
+  else
+    echo "The example notebook could not be prepared (see above); JupyterLab starts without it."
+  fi
+fi
+
 export CONFIG_FILE="${PWD}/config.py"
 
+# Values that come from the user (the folder) are read from the environment by the config file,
+# so that no quote in them can change it.
 (
 umask 077
 cat > "${CONFIG_FILE}" << EOL
+import os
 c.ServerApp.ip = '${bind_addr}'
-c.ServerApp.local_hostnames = ['localhost', '${host}']
+c.ServerApp.local_hostnames = ['localhost', '${host}', '${PORTAL_HOST}']
+c.ServerApp.allow_remote_access = ${ALLOW_REMOTE_ACCESS}
 c.ServerApp.port = ${port}
 c.ServerApp.port_retries = 0
 c.ServerApp.base_url = '/node/${host}/${port}/'
 c.ServerApp.open_browser = False
 c.ServerApp.allow_origin = '${PORTAL_ORIGIN}'
-c.ServerApp.root_dir = '${HOME}'
+c.ServerApp.root_dir = os.environ['JUPYTER_ROOT']
 c.IdentityProvider.token = '${password}'
 EOL
 )

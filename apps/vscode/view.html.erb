@@ -1,6 +1,16 @@
+<%-
+  # Set by the job (template/before.sh.erb); missing for sessions started before notebooks existed.
+  folder = nb_folder_url.to_s.match?(%r{\A/[A-Za-z0-9._~%/-]*\z}) ? nb_folder_url.to_s : nil
+  shown  = folder && ERB::Util.html_escape(CGI.unescape(folder))
+-%>
 <form action="/rnode/<%= host %>/<%= port %>/login?to=" method="post" target="_blank">
   <input type="hidden" name="password" value="<%= password %>">
   <button class="btn btn-primary" type="submit">
     <i class="fa fa-code"></i> Connect to VS Code
   </button>
 </form>
+<%- if folder && nb_state.to_s == "existing" -%>
+<p class="small mt-2 mb-0">Opens <a href="/pun/sys/dashboard/files/fs<%= folder %>" target="_blank">your copy</a> in <code><%= shown %></code>, as you left it: it was not replaced by the original.</p>
+<%- elsif folder && nb_state.to_s == "new" -%>
+<p class="small mt-2 mb-0">The example notebook was copied to <a href="/pun/sys/dashboard/files/fs<%= folder %>" target="_blank"><code><%= shown %></code></a>. This copy is yours.</p>
+<%- end -%>

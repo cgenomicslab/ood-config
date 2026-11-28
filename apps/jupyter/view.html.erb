@@ -1,3 +1,16 @@
-<a class="btn btn-primary" href="/node/<%= host %>/<%= port %>/lab?token=<%= password %>" target="_blank" rel="noopener">
+<%-
+  # Set by the job (template/before.sh.erb); missing for sessions started before notebooks existed.
+  # lab_path and nb_folder_url are percent-encoded by "hibu notebook get"; they are checked again
+  # here, so nothing else can reach the page.
+  open_path = lab_path.to_s.match?(%r{\Alab(/tree/[A-Za-z0-9._~%/-]*)?\z}) ? lab_path.to_s : "lab"
+  folder    = nb_folder_url.to_s.match?(%r{\A/[A-Za-z0-9._~%/-]*\z}) ? nb_folder_url.to_s : nil
+  shown     = folder && ERB::Util.html_escape(CGI.unescape(folder))
+-%>
+<a class="btn btn-primary" href="/node/<%= host %>/<%= port %>/<%= open_path %>?token=<%= password %>" target="_blank" rel="noopener">
   <i class="fa fa-eye"></i> Connect to JupyterLab
 </a>
+<%- if folder && nb_state.to_s == "existing" -%>
+<p class="small mt-2 mb-0">Opens <a href="/pun/sys/dashboard/files/fs<%= folder %>" target="_blank">your copy</a> in <code><%= shown %></code>, as you left it: it was not replaced by the original.</p>
+<%- elsif folder && nb_state.to_s == "new" -%>
+<p class="small mt-2 mb-0">The example notebook was copied to <a href="/pun/sys/dashboard/files/fs<%= folder %>" target="_blank"><code><%= shown %></code></a>. This copy is yours.</p>
+<%- end -%>

@@ -12,3 +12,34 @@ export bind_addr="${bind_addr:-0.0.0.0}"
 # One-time password for this session. code-server reads it from $PASSWORD.
 password="$(create_passwd 24)"
 export PASSWORD="${password}"
+<%-
+  require "shellwords"
+  notebook     = context.notebook.to_s.strip
+  notebook_dir = context.notebook_dir.to_s.strip
+-%>
+
+# The example notebook, if one was chosen: the user's own copy, made the first time only
+# (hibu notebook get never replaces anything). VS Code then opens its folder instead of the
+# project folder. nb_state and nb_folder_url go to the Connect button (submit.yml.erb).
+nb_state="none"
+nb_folder_url=""
+export NB_FOLDER=""
+NB_ID=<%= Shellwords.escape(notebook) %>
+NB_TO=<%= Shellwords.escape(notebook_dir.empty? ? "~/notebooks" : notebook_dir) %>
+NB_TO="${NB_TO/#\~/$HOME}"
+if [[ -n "$NB_ID" && "$NB_ID" != "none" ]]; then
+  if nb_out="$(/usr/local/bin/hibu notebook get --to "$NB_TO" --shell -- "$NB_ID")"; then
+    eval "$nb_out"
+    NB_FOLDER="$nb_folder"
+    # Notebooks need the Jupyter extension, from the open extension registry. Installed once per
+    # user, into ~/.local/share/code-server, the first time a notebook is opened here.
+    # SITE: the extension, and how long to wait for the registry.
+    if [[ "$(code-server --list-extensions 2>/dev/null | grep -cixE 'ms-toolsai\.jupyter|ms-python\.python')" -lt 2 ]]; then
+      echo "Installing the Jupyter extension for VS Code (once)..."
+      timeout 180 code-server --install-extension ms-python.python --install-extension ms-toolsai.jupyter \
+        || echo "The Jupyter extension could not be installed; install it from the Extensions view."
+    fi
+  else
+    echo "The example notebook could not be prepared (see above); VS Code opens without it."
+  fi
+fi

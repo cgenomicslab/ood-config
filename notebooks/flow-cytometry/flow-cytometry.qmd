@@ -1,0 +1,502 @@
+---
+title: 'Flow cytometry: gating one FCS file'
+engine: knitr
+# Generated from flow-cytometry.ipynb by tools/ipynb-to-qmd.sh. Edit the .ipynb, then re-run that script.
+---
+
+> **In RStudio.** Run one block of code with the green arrow at its top right, or with
+> Ctrl+Shift+Enter while the cursor is inside it. *Run All* (Ctrl+Alt+R) runs every block in order.
+> Ctrl+Enter runs only the line the cursor is on, so at the very top of this file it would try to run
+> the header lines as R and give an error such as `Error in -title`.
+
+
+This notebook takes one `.fcs` file from raw events to a table of marker-positive cells:
+compensation, transformation, removal of debris and doublets, a positive/negative cut-off
+for each marker, and a summary. Every step has decisions in it. Each one that does starts with a
+**Settings** cell (marked `── SETTINGS ──`); change the values there, re-run that cell and the
+cells after it, and watch what moves.
+
+The example file is a FACSCanto II acquisition of dendritic cells stained for CD1a (FITC),
+CD83 (PE) and CD11b (PerCP), 50,000 events. The method follows notebook 02 of the lab's
+`flow` repository, with the gates computed in plain R so that only `flowCore` is needed.
+
+The cut-offs found here come from the shape of the data. Gates for publication are set from
+controls (unstained, single-stained, fluorescence-minus-one); see the section near the end on what
+this example leaves out.
+
+
+## Input and output
+
+To use your own data, change only this cell. Results are written to `out_dir`, created next
+to this notebook.
+
+```{r}
+# ── INPUTS: change these to use your own data ────────────────────────────
+fcs_file <- "/opt/hibu/examples/flow/sample.fcs"   # one .fcs file
+out_dir  <- "results"                               # tables and figures are written here
+# ─────────────────────────────────────────────────────────────────────────
+```
+
+## Packages and two helpers
+
+Only `flowCore` (Bioconductor) is used; the plots are base R graphics. The two helpers below
+are used in later steps: a two-dimensional density plot (events binned on a grid, colour =
+log10 of the count, so that small populations stay visible) and a function that finds the lowest
+point of a smoothed density between two values, the same idea as `openCyto::gate_mindensity`.
+
+```{r}
+if (!requireNamespace("flowCore", quietly = TRUE))
+  stop("The R package flowCore is not installed in this R. Choose the 'R (flow)' kernel; ",
+       "in RStudio, install it once with BiocManager::install(\"flowCore\").")
+suppressPackageStartupMessages(library(flowCore))
+options(repr.plot.width = 11, repr.plot.height = 5, repr.plot.res = 100)  # figure size in Jupyter
+
+dens2d <- function(x, y, xlab = "", ylab = "", main = "", nbin = 200) {
+  ok <- is.finite(x) & is.finite(y)
+  x <- x[ok]; y <- y[ok]
+  bx <- seq(min(x), max(x) + 1e-9, length.out = nbin + 1)
+  by <- seq(min(y), max(y) + 1e-9, length.out = nbin + 1)
+  z <- matrix(as.numeric(table(factor(findInterval(x, bx), levels = 1:nbin),
+                               factor(findInterval(y, by), levels = 1:nbin))), nbin, nbin)
+  z[z == 0] <- NA
+  image(bx[-1], by[-1], log10(z), col = hcl.colors(64, "viridis"), useRaster = TRUE,
+        xlab = xlab, ylab = ylab, main = main)
+}
+
+density_dip <- function(x, lo, hi, adjust) {
+  d <- density(x[is.finite(x)], adjust = adjust, n = 1024)
+  inside <- d$x >= lo & d$x <= hi
+  if (!any(inside)) return(NA_real_)
+  d$x[inside][which.min(d$y[inside])]
+}
+```
+
+## 1. Read the file and look at it
+
+The values are read as stored (`transformation = FALSE`), without cutting events at the top of the
+range (`truncate_max_range = FALSE`), so that saturated events can be seen and removed on purpose.
+The table lists the channels and the marker on each (`desc`, the `$PnS` keyword). Check the
+keywords too: the acquisition date, the cytometer, and when its daily quality control (CST on BD
+instruments) was last run. Files acquired on days with different instrument settings should not
+be compared without checking.
+
+```{r}
+ff_raw <- read.FCS(fcs_file, transformation = FALSE, truncate_max_range = FALSE)
+kw <- keyword(ff_raw)
+cat(sprintf("%s: %d events, %d channels\n\n", basename(fcs_file), nrow(ff_raw), ncol(ff_raw)))
+
+wanted <- c("$CYT", "$DATE", "$BTIM", "$ETIM", "CST SETUP DATE", "CST PERFORMANCE EXPIRED")
+wanted <- intersect(wanted, names(kw))
+print(data.frame(keyword = wanted, value = unlist(kw[wanted]), row.names = NULL), right = FALSE)
+
+panel <- pData(parameters(ff_raw))[, c("name", "desc", "range", "minRange", "maxRange")]
+panel
+```
+
+In the example, three channels carry a marker; APC-A has none and holds only background and
+spillover. The CST setup is from 2023 and the acquisition from 2025: worth knowing before comparing
+this file with others.
+
+## 2. Compensation
+
+Each fluorochrome also shines into the detectors of its neighbours. Compensation subtracts that
+spillover using a matrix measured from single-stained controls. Most cytometers store the matrix
+they used in the file (`SPILL` or `$SPILLOVER`).
+
+**What you can change**
+- `compensation`: use the matrix stored in the file (the usual choice), none (only if the file
+  was compensated before export, or for a single colour), or your own matrix from a CSV file, for
+  example one recomputed from your single-stain controls with `flowCore::spillover()` or exported
+  from FlowJo after manual correction.
+
+```{r}
+# ── SETTINGS: change these ───────────────────────────────────────────────
+compensation <- "file"  # "file" = matrix stored in the .fcs file; "none"; or the path to a CSV
+                        # with your own matrix (one row and one column per fluorescence channel,
+                        # channel names as column headers)
+# ─────────────────────────────────────────────────────────────────────────
+
+spill <- NULL
+if (identical(compensation, "file")) {
+  for (k in c("SPILL", "$SPILLOVER", "SPILLOVER")) if (!is.null(kw[[k]])) { spill <- kw[[k]]; break }
+  if (is.null(spill)) message("No spillover matrix in the file: the data are used uncompensated.")
+} else if (!identical(compensation, "none")) {
+  spill <- as.matrix(read.csv(compensation, check.names = FALSE))
+}
+ff_comp <- if (is.null(spill)) ff_raw else compensate(ff_raw, spill)
+if (!is.null(spill)) round(spill, 3)
+```
+
+Each row is a fluorochrome, each column a detector: 0.209 in the first row means that 20.9% of the
+FITC signal also lands in the PE detector. The plots show the three largest spillovers, before
+(top) and after (bottom) compensation, on an arcsinh display scale; the dotted line is zero.
+
+```{r}
+plot_compensation <- function() {
+  if (is.null(spill)) { plot.new(); title("no compensation applied"); return(invisible()) }
+  s <- spill; diag(s) <- 0
+  top <- order(s, decreasing = TRUE)[1:min(3, sum(s > 0))]          # the largest spillovers
+  ij <- arrayInd(top, dim(s))
+  show <- function(v) asinh(v / 150)                                   # display scale only
+  par(mfrow = c(2, nrow(ij)), mar = c(4.2, 4.2, 3, 1))
+  for (when in c("before", "after")) for (k in seq_len(nrow(ij))) {
+    from <- colnames(spill)[ij[k, 1]]; into <- colnames(spill)[ij[k, 2]]
+    x <- if (when == "before") exprs(ff_raw) else exprs(ff_comp)
+    dens2d(show(x[, from]), show(x[, into]), from, into,
+           sprintf("%s compensation (%.0f%% of %s into %s)", when, 100 * s[ij[k, 1], ij[k, 2]], from, into))
+    abline(h = 0, col = "grey50", lty = 3)
+  }
+}
+options(repr.plot.height = 8)   # a taller figure in Jupyter for this plot
+plot_compensation()
+options(repr.plot.height = 5)
+```
+
+After compensation, cells bright in the first channel should no longer lean diagonally into the
+second; the populations should look like an upright cross or separate blobs. A cloud tilted the
+other way (below the negative population) means over-compensation: the matrix does not fit these
+data, and the controls should be re-checked.
+
+In the example, FITC into PE and PE into PerCP look right. PerCP into APC-A does not: after
+compensation the PerCP-bright cells run steeply below zero in APC-A. APC-A carries no stain here,
+so the results below are not affected, but in a panel that used APC, APC-dim cells would look
+negative.
+
+## 3. Transformation of the fluorescence channels
+
+Fluorescence spans several orders of magnitude and, after compensation, includes negative values.
+A biexponential scale (logicle) is linear near zero and logarithmic above, so negative and dim
+populations stay as compact peaks instead of being piled up at zero. The scatter channels stay
+linear. Everything from here on uses the transformed values for the markers.
+
+**What you can change**
+- `transform_method`: `"logicle"` (standard for conventional flow; parameters estimated from the
+  data by `estimateLogicle`) or `"arcsinh"` (one parameter, easier to reason about and to keep
+  identical across files; the usual choice for mass and spectral cytometry).
+- `logicle_m`, `logicle_q`: the width of the display in decades, and which quantile of the
+  negative values sets the width of the linear zone.
+- `arcsinh_cofactor`: values below about the cofactor are treated near-linearly.
+
+```{r}
+# ── SETTINGS: change these ───────────────────────────────────────────────
+transform_method <- "logicle"  # "logicle" or "arcsinh"
+logicle_m        <- 4.5        # logicle: decades shown (4 to 5); rarely changed
+logicle_q        <- 0.05       # logicle: quantile of the negative values that sets the linear zone
+                               # (0.01 to 0.1); lower = wider linear zone, negatives drawn more compactly
+arcsinh_cofactor <- 150        # arcsinh: about 150 for conventional flow, 5 for mass cytometry;
+                               # lower = dim values spread out more, and so does the noise around zero
+# ─────────────────────────────────────────────────────────────────────────
+
+channels <- colnames(ff_comp)
+fluor_channels <- grep("^(FSC|SSC|Time)", channels, value = TRUE, invert = TRUE, ignore.case = TRUE)
+if (transform_method == "logicle") {
+  tf <- estimateLogicle(ff_comp, channels = fluor_channels, m = logicle_m, q = logicle_q)
+} else {
+  tf <- transformList(fluor_channels, arcsinhTransform(a = 0, b = 1 / arcsinh_cofactor, c = 0))
+}
+ff <- transform(ff_comp, tf)
+ev <- exprs(ff)   # matrix of events x channels used from here on
+cat("Transformed (", transform_method, "): ", paste(fluor_channels, collapse = ", "), "\n", sep = "")
+
+plot_transform <- function() {
+  par(mfrow = c(1, length(fluor_channels)), mar = c(4.2, 1, 3, 1))
+  for (ch in fluor_channels) {
+    lab <- if (is.na(panel[ch == panel$name, "desc"])) ch else paste0(panel[ch == panel$name, "desc"], " (", ch, ")")
+    hist(ev[, ch], breaks = 200, col = "grey40", border = NA, main = lab, xlab = "transformed", yaxt = "n", ylab = "")
+  }
+}
+plot_transform()
+```
+
+A good scale shows each negative population as one compact peak. If it is split into two peaks,
+or spread far to the left, the linear zone is too narrow: lower `logicle_q`, or raise the arcsinh
+cofactor. These histograms include debris. In APC-A, which carries no stain, the narrow spike is debris
+near zero and the broad peak left of it is cells pushed below zero by the over-compensation seen
+above; that is a compensation problem, not a scale problem.
+
+## 4. Debris
+
+Debris and dead-cell fragments are small, with low forward scatter (FSC-A). Here the cut-off is put at
+the lowest point of the FSC-A density between debris and cells, searched within a range you give.
+Events at the top of the FSC-A or SSC-A scale are off-scale: their real size is unknown, so they are
+dropped too.
+
+**What you can change**
+- `debris_search`: where to look for the dip. It depends on the instrument's range and voltages;
+  look at the density plot below and make sure the range contains the dip and no other.
+- `debris_cutoff`: set the cut-off yourself instead (for example to apply the same value to all
+  files of an experiment, which is usually better than a new dip per file).
+- `density_adjust`: smoothing of the density curve.
+- `drop_saturated`.
+
+A polygon on FSC-A versus SSC-A, drawn by eye or from a control, is the common alternative; with a
+viability dye in the panel, gate live cells on it instead of relying on scatter alone.
+
+```{r}
+# ── SETTINGS: change these ───────────────────────────────────────────────
+debris_search  <- c(1e4, 1e5)  # FSC-A range in which to look for the dip (instrument units;
+                               # this range suits 262,144-channel BD data such as the example)
+debris_cutoff  <- NA           # a number (e.g. 40000) to set the cut-off yourself; NA = use the dip
+density_adjust <- 1.5          # smoothing of the density (1 to 2); higher = smoother, ignores small dips
+drop_saturated <- TRUE         # TRUE = drop events at the top of the FSC-A or SSC-A scale
+# ─────────────────────────────────────────────────────────────────────────
+
+fsc <- ev[, "FSC-A"]
+ssc <- ev[, "SSC-A"]
+max_range <- setNames(as.numeric(panel$maxRange), panel$name)
+fsc_min <- if (is.na(debris_cutoff)) density_dip(fsc, debris_search[1], debris_search[2], density_adjust) else debris_cutoff
+saturated <- fsc >= max_range[["FSC-A"]] | ssc >= max_range[["SSC-A"]]
+is_cell <- fsc > fsc_min & !(drop_saturated & saturated)
+cat(sprintf("FSC-A cut-off: %.0f (%s)\n", fsc_min, if (is.na(debris_cutoff)) "density dip" else "set by hand"))
+cat(sprintf("Saturated events: %d; kept as cells: %d of %d (%.1f%%)\n",
+            sum(saturated), sum(is_cell), length(fsc), 100 * mean(is_cell)))
+
+plot_debris <- function() {
+  par(mfrow = c(1, 2), mar = c(4.2, 4.2, 3, 1))
+  dens2d(fsc, ssc, "FSC-A", "SSC-A", sprintf("cells: %.1f%% of all events", 100 * mean(is_cell)))
+  abline(v = fsc_min, col = "red", lwd = 2, lty = 2)
+  d <- density(fsc, adjust = density_adjust)
+  plot(d, main = "FSC-A density (red = cut-off, grey = search range)", xlab = "FSC-A", yaxt = "n", ylab = "")
+  abline(v = debris_search, col = "grey60", lty = 3)
+  abline(v = fsc_min, col = "red", lwd = 2, lty = 2)
+}
+plot_debris()
+```
+
+The red line should sit in the trough between the small debris peak on the left and the main cell
+population. If the curve has no clear trough, the cut-off is arbitrary: set `debris_cutoff` by hand
+and say so. The lab's notebook placed it at 42,511 for this file with `openCyto`; the base-R density
+here gives a similar but not identical value.
+
+## 5. Single cells
+
+Two cells passing the laser together (a doublet) give about twice the signal area for the same
+height. Single cells therefore lie on a line in FSC-A versus FSC-H, and doublets fall below it, with a
+higher area/height ratio. Events whose ratio is more than a few MADs (median absolute deviation, a
+spread measure that ignores outliers) above the median are dropped.
+
+**What you can change**
+- `singlet_mad`: 2 is strict and also removes some single cells; 5 is lenient and keeps some
+  doublets. Doublets matter most when looking for rare double-positive cells.
+- `singlet_area`, `singlet_height`: SSC-A/SSC-H is an alternative and is sometimes sharper for
+  small cells; many labs gate on both, one after the other.
+
+```{r}
+# ── SETTINGS: change these ───────────────────────────────────────────────
+singlet_area   <- "FSC-A"  # area channel
+singlet_height <- "FSC-H"  # height channel of the same detector
+singlet_mad    <- 3        # keep ratio <= median + this many MADs (2 strict to 5 lenient)
+# ─────────────────────────────────────────────────────────────────────────
+
+ratio <- ev[, singlet_area] / pmax(ev[, singlet_height], 1)
+ratio_max <- median(ratio[is_cell]) + singlet_mad * mad(ratio[is_cell])
+is_singlet <- is_cell & ratio <= ratio_max
+cat(sprintf("Maximum %s/%s: %.2f; single cells: %d of %d cells (%.1f%%)\n", singlet_area, singlet_height,
+            ratio_max, sum(is_singlet), sum(is_cell), 100 * sum(is_singlet) / sum(is_cell)))
+
+plot_singlets <- function() {
+  par(mfrow = c(1, 2), mar = c(4.2, 4.2, 3, 1))
+  dens2d(ev[is_cell, singlet_area], ev[is_cell, singlet_height], singlet_area, singlet_height,
+         sprintf("single cells: %.1f%% of cells", 100 * sum(is_singlet) / sum(is_cell)))
+  abline(0, 1 / ratio_max, col = "red", lwd = 2, lty = 2)
+  r <- ratio[is_cell]
+  plot(density(r[r <= quantile(r, 0.995)], adjust = density_adjust), yaxt = "n", ylab = "",
+       main = sprintf("%s / %s (red = cut-off)", singlet_area, singlet_height), xlab = "ratio")
+  abline(v = ratio_max, col = "red", lwd = 2, lty = 2)
+}
+plot_singlets()
+```
+
+Single cells form the dense diagonal band; the events kept are those above the red line. On the
+right, the ratio should have one main peak with a tail to the right (doublets); the cut-off should
+sit where the peak gives way to the tail. A second distinct peak in the ratio means many doublets,
+often from clumped samples.
+
+## 6. A positive/negative cut-off for each marker
+
+For each marker, on single cells, the cut-off is placed at the lowest point of the density between
+its two highest peaks. With only one peak, no cut-off is given: a unimodal marker has no natural
+split, and any percentage would come from where the line was drawn. Each cut-off is also moved
+left and right by `sensitivity_shift` to show how much the percentage depends on it.
+
+**What you can change**
+- `marker_channels`: which channels to gate. By default, those with a marker name in the file.
+- `peak_min_height`: how tall a bump must be to count as a population.
+- `marker_density_adjust`: smoothing; lower finds more (and less reliable) peaks.
+- `clear_dip_ratio`: when the valley is called "clear" (density at the valley relative to the
+  smaller peak).
+- `manual_cutoffs`: your own cut-offs, which override the dip. Use these when you have
+  fluorescence-minus-one (FMO) controls: put the cut-off where the FMO control ends.
+- `sensitivity_shift`.
+
+```{r}
+# ── SETTINGS: change these ───────────────────────────────────────────────
+marker_channels       <- NULL   # NULL = channels with a marker name; or e.g. c("FITC-A", "PE-A")
+peak_min_height       <- 0.05   # a peak counts if at least this fraction of the highest (0.02 to 0.2)
+marker_density_adjust <- 1.5    # smoothing (0.8 to 2); lower = more, smaller peaks found
+clear_dip_ratio       <- 0.5    # valley density / smaller peak below this = "clear" (0.3 to 0.8)
+manual_cutoffs        <- c()    # e.g. c("PE-A" = 2.4): cut-offs on the transformed scale
+sensitivity_shift     <- 0.2    # move each cut-off by this much (transformed units) both ways
+# ─────────────────────────────────────────────────────────────────────────
+
+if (is.null(marker_channels)) {
+  named <- panel$name[panel$name %in% fluor_channels & !is.na(panel$desc) & panel$desc != ""]
+  marker_channels <- if (length(named)) named else fluor_channels
+}
+
+gate_marker <- function(ch) {
+  v <- ev[is_singlet, ch]
+  d <- density(v, adjust = marker_density_adjust, n = 1024)
+  peaks <- which(diff(sign(diff(d$y))) == -2) + 1
+  peaks <- peaks[d$y[peaks] >= peak_min_height * max(d$y)]
+  cutoff <- NA_real_; depth <- NA_real_; how <- "one peak: no cut-off"
+  if (length(peaks) >= 2) {
+    two <- sort(peaks[order(d$y[peaks], decreasing = TRUE)[1:2]])
+    k <- (two[1]:two[2])[which.min(d$y[two[1]:two[2]])]
+    cutoff <- d$x[k]
+    depth <- d$y[k] / min(d$y[two])
+    how <- if (depth < clear_dip_ratio) "clear dip" else "shallow dip: check"
+  }
+  if (ch %in% names(manual_cutoffs)) { cutoff <- manual_cutoffs[[ch]]; how <- "set by hand" }
+  pct <- function(cut) if (is.na(cut)) NA_real_ else round(100 * mean(v >= cut), 1)
+  data.frame(channel = ch, marker = panel$desc[panel$name == ch], peaks = length(peaks),
+             cutoff = round(cutoff, 3), how = how, valley_to_peak = round(depth, 2),
+             pct_positive = pct(cutoff),
+             pct_if_lower = pct(cutoff - sensitivity_shift), pct_if_higher = pct(cutoff + sensitivity_shift),
+             median_raw = round(median(exprs(ff_comp)[is_singlet, ch])))
+}
+markers <- do.call(rbind, lapply(marker_channels, gate_marker))
+rownames(markers) <- NULL
+markers
+```
+
+```{r}
+plot_markers <- function() {
+  par(mfrow = c(1, nrow(markers)), mar = c(4.2, 1, 4, 1))
+  for (k in seq_len(nrow(markers))) {
+    m <- markers[k, ]
+    sub <- if (is.na(m$cutoff)) m$how else sprintf("%.1f%% positive (%s)", m$pct_positive, m$how)
+    hist(ev[is_singlet, m$channel], breaks = 200, col = "steelblue", border = NA, yaxt = "n", ylab = "",
+         main = paste0(m$marker, " (", m$channel, ")\n", sub), xlab = "transformed")
+    if (!is.na(m$cutoff)) {
+      abline(v = m$cutoff, col = "red", lwd = 2, lty = 2)
+      abline(v = m$cutoff + c(-1, 1) * sensitivity_shift, col = "orange", lty = 3)
+    }
+  }
+}
+plot_markers()
+```
+
+Read the table with the plots. `valley_to_peak` near 0 means two well-separated populations; above
+about 0.5 the valley is shallow and the percentage depends on exactly where the line is, which
+`pct_if_lower` / `pct_if_higher` make visible. A difference of more than a few percentage points
+between them means the number should not be reported without a control-based gate. A marker that
+is positive on a continuum (a smear, no dip) is better described by its median intensity than by a
+percentage.
+
+## 7. Marker combinations
+
+With cut-offs on several markers, each single cell gets a pattern such as `CD1a+ CD83- CD11b+`.
+The pair plots show the single cells in two dimensions, with the cut-offs in red; the table counts
+cells per pattern. Markers without a cut-off are left out of the patterns.
+
+```{r}
+plot_pairs <- function() {
+  if (nrow(markers) < 2) { plot.new(); title("only one marker"); return(invisible()) }
+  pairs <- utils::combn(nrow(markers), 2)
+  pairs <- pairs[, seq_len(min(4, ncol(pairs))), drop = FALSE]     # at most four pairs
+  par(mfrow = c(1, ncol(pairs)), mar = c(4.2, 4.2, 2, 1))
+  for (k in seq_len(ncol(pairs))) {
+    a <- markers[pairs[1, k], ]; b <- markers[pairs[2, k], ]
+    dens2d(ev[is_singlet, a$channel], ev[is_singlet, b$channel], a$marker, b$marker)
+    if (!is.na(a$cutoff)) abline(v = a$cutoff, col = "red", lty = 2, lwd = 1.5)
+    if (!is.na(b$cutoff)) abline(h = b$cutoff, col = "red", lty = 2, lwd = 1.5)
+  }
+}
+plot_pairs()
+
+gated <- markers[!is.na(markers$cutoff), ]
+
+if (nrow(gated) > 0) {
+  pos <- sapply(seq_len(nrow(gated)), function(k) ev[is_singlet, gated$channel[k]] >= gated$cutoff[k])
+  pos <- matrix(pos, ncol = nrow(gated))
+  pattern <- apply(pos, 1, function(p) paste0(gated$marker, ifelse(p, "+", "-"), collapse = " "))
+  phenotypes <- as.data.frame(table(phenotype = pattern), stringsAsFactors = FALSE)
+  names(phenotypes)[2] <- "cells"
+  phenotypes$pct_of_single_cells <- round(100 * phenotypes$cells / sum(is_singlet), 1)
+  phenotypes <- phenotypes[order(-phenotypes$cells), ]
+  rownames(phenotypes) <- NULL
+} else phenotypes <- data.frame()
+phenotypes
+```
+
+A population that sits across a red line in a pair plot is cut in two by the gate; its pattern
+counts are then unreliable. Small patterns (under about 1% of single cells) are where doublets,
+spillover and the exact cut-off matter most.
+
+## 8. Summary of the gates
+
+```{r}
+gates <- data.frame(
+  population = c("all events", "cells (debris and saturated removed)", "single cells"),
+  events = c(length(fsc), sum(is_cell), sum(is_singlet)))
+gates$pct_of_parent <- round(100 * gates$events / c(gates$events[1], gates$events[1:2]), 1)
+gates$pct_of_all <- round(100 * gates$events / gates$events[1], 1)
+gates
+```
+
+For this example the lab's notebook reported 37,701 cells (75.4%) and 34,929 single cells (92.6% of
+them). Numbers here can differ slightly, because the debris dip is found by a different
+implementation.
+
+## What this example leaves out
+
+This is the minimum for one file. For a real analysis also consider:
+- gates from controls (FMO, unstained, isotype where appropriate) rather than density dips, and
+  a live/dead stain;
+- the same gates for all files of an experiment (`flowCore::flowSet`, or `flowWorkspace` /
+  `openCyto` gating templates), checked file by file;
+- instrument drift and batches across days (bead controls, the CST dates above; `CytoNorm` for
+  normalisation);
+- unsupervised clustering (`FlowSOM`) and an embedding (UMAP) once there are more markers than
+  can be gated by hand. Notebooks 03 and 04 of the lab's `flow` repository show these steps.
+
+## Results
+
+The tables and figures are written to `out_dir`. The settings are in this notebook, so keep a
+copy of it (or its report, below) with the results.
+
+```{r}
+dir.create(file.path(out_dir, "tables"), recursive = TRUE, showWarnings = FALSE)
+dir.create(file.path(out_dir, "figures"), showWarnings = FALSE)
+write.csv(gates, file.path(out_dir, "tables", "gate_counts.csv"), row.names = FALSE)
+write.csv(markers, file.path(out_dir, "tables", "marker_cutoffs.csv"), row.names = FALSE)
+write.csv(phenotypes, file.path(out_dir, "tables", "phenotypes.csv"), row.names = FALSE)
+
+figures <- list(compensation = plot_compensation, transformation = plot_transform, debris = plot_debris,
+                single_cells = plot_singlets, markers = plot_markers, marker_pairs = plot_pairs)
+for (name in names(figures)) {
+  png(file.path(out_dir, "figures", paste0(name, ".png")), width = 1400,
+      height = if (name == "compensation") 1100 else 650, res = 120)
+  figures[[name]]()
+  invisible(dev.off())
+}
+writeLines(capture.output(sessionInfo()), file.path(out_dir, "session_info.txt"))
+list.files(out_dir, recursive = TRUE)
+```
+
+## Make a report
+
+Save the notebook (Ctrl+S), then run the cell below. It writes a PDF and a single HTML file to `results/report/`, showing the text, code, figures and tables as they are in the saved notebook; nothing is run again, so it takes a few seconds.
+
+To leave the code out, for readers who want the results only, add ` --hide-code` after the file name.
+
+```{r}
+# ── MAKE THE REPORT: save the notebook first (Ctrl+S) ──
+if (nzchar(Sys.which("hibu"))) {
+  cat(system2("hibu", c("report", "flow-cytometry.ipynb"), stdout = TRUE, stderr = TRUE), sep = "\n")
+} else {
+  message("In RStudio, use the Render button to make the report.")
+}
+```
+

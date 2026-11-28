@@ -1,9 +1,0 @@
-<%#
-  Shown on the session card while the job runs. The portal renders it with the values in the
-  job's connection file; results_dir is there because submit.yml.erb lists it in conn_params.
-  Lines are not indented: the portal reads this as Markdown, where indented lines become code.
--%>
-<p><i class="fa fa-cog fa-spin"></i> The analysis is running. When it has finished, this card shows a link to the report.</p>
-<%- unless results_dir.to_s.empty? -%>
-<p>Results folder: <a href="<%= OodAppkit.files.url(path: results_dir.to_s) %>" target="_blank" rel="noopener"><%= ERB::Util.html_escape(results_dir.to_s) %></a></p>
-<%- end -%>

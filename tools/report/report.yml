@@ -1,0 +1,40 @@
+# House style for reports made with "hibu report" (Quarto). Installed to /opt/hibu/report/ and given
+# to Quarto with --metadata-file; settings written in a notebook's own front matter win over these.
+# hibu adds, per report: title (the notebook's name, unless the notebook has a title or a first
+# heading), author (the user's full name), date, subtitle (the notebook's file name), and switches the
+# table of contents on when the notebook has at least three headings. --hide-code adds echo: false.
+format:
+  # PDF, typeset by the Typst that comes with Quarto (no LaTeX).
+  typst:
+    papersize: a4
+    margin:
+      x: 2cm
+      y: 2.2cm
+    # Both fonts are built into Typst, so a report looks the same on every machine.
+    mainfont: "Libertinus Serif"
+    codefont: "DejaVu Sans Mono"
+    fontsize: 10.5pt
+    toc-depth: 2
+    number-sections: true
+    section-numbering: "1.1"
+    page-numbering: "1 / 1"
+    # Figures as PNG: a plot with many points stays small and fast to open.
+    fig-format: png
+    df-print: kable
+    # Tables wider than the page are scaled down to fit (see the file).
+    include-in-header: /opt/hibu/report/report-header.typ
+  # One HTML file with everything inside (figures, styles, scripts): it can be mailed or opened
+  # without a network.
+  html:
+    embed-resources: true
+    # Formulas as MathML, which browsers show natively, so nothing is fetched from the internet.
+    html-math-method: mathml
+    toc-location: left
+    toc-depth: 2
+    number-sections: true
+    # Code is folded away under "Code" and can be opened; --hide-code leaves it out.
+    code-fold: true
+    code-tools: true
+    theme: cosmo
+    max-width: 1100px
+    df-print: paged

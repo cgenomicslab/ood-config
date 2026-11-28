@@ -1,11 +1,10 @@
-# Python for the portal's two single-cell examples (apps/singlecell-report, apps/species-compare),
+# Python for the portal's two single-cell examples (notebooks/single-cell-basics, notebooks/cross-species-cell-types),
 # as a shared conda environment: /opt/conda/envs/analyses. The flow cytometry example uses its
-# own R environment (environment-flow-r.yml). The jobs call /opt/conda/envs/analyses/bin/python
+# own R environment (environment-flow-r.yml). Its Jupyter kernel starts /opt/conda/envs/analyses/bin/python
 # by its full path; nothing is activated.
 #
 # Checked on anaconda.org, 2026-11-28: conda-forge/scanpy has 1.11.0 to 1.11.5 (1.11.5, Oct 2025)
-# and newer 1.12.x / 1.13.0; conda-forge/anndata has 0.12.x up to 0.12.19 and 0.13.x. The scripts
-# work with anndata 0.10 to 0.12 (anndata.io or anndata.experimental). scanpy 1.11.5 with
+# and newer 1.12.x / 1.13.0; conda-forge/anndata has 0.12.x up to 0.12.19 and 0.13.x. scanpy 1.11.5 with
 # anndata 0.12 is the pair chosen here; the newer series are untested with these scripts.
 # Install: sites/cglab-2/software/install-software.sh (conda create --prefix ... --override-channels -c conda-forge -c bioconda).
 # After the first install, keep what was installed:
@@ -24,3 +23,6 @@ dependencies:
   - scipy
   - pandas
   - matplotlib
+  - ipykernel            # its Jupyter kernel "Python (analyses)", for the example notebooks
+  - scikit-image         # Scrublet's automatic threshold
+  - pynndescent<0.7      # 0.7 breaks scanpy 1.11.5's neighbour search

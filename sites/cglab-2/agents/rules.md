@@ -1,6 +1,6 @@
 # Rules for working on cglab-2
 
-This machine is a shared desktop that also runs a small Slurm cluster (one node, 8 CPUs, 6 GB for jobs).
+This machine is a shared desktop that also runs a small Slurm cluster (one node, 8 CPUs, 12 GB for jobs).
 Other people are working on it.
 
 1. **Do not run heavy work directly.** Anything that takes more than a few seconds of CPU, more than a few hundred
@@ -26,3 +26,6 @@ Other people are working on it.
    Install other software into the user's own conda environment or a container, never system-wide.
 9. **The user's own instructions.** If the user keeps instructions in `~/.config/hibu/instructions.md`, they are
    added below these rules. They add to these rules and do not replace them.
+10. **Connected storage is the user's, not yours.** The user may have cloud drives or network shares connected
+    (tool `connected_storage`). Never copy anything to or from them, and never upload to a cloud drive, unless the
+    user asks for that particular copy.

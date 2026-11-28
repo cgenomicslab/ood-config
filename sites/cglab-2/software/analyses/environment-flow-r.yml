@@ -1,9 +1,8 @@
-# R for the portal's flow cytometry example (apps/flow-report), as a shared conda environment:
+# R for the portal's flow cytometry example (notebooks/flow-cytometry), as a shared conda environment:
 # /opt/conda/envs/flow-r. Separate from the Python environment "analyses".
-# The job calls /opt/conda/envs/flow-r/bin/Rscript by its full path; nothing is activated.
+# Its Jupyter kernel and RStudio start /opt/conda/envs/flow-r/bin/R by its full path; nothing is activated.
 #
-# Only flowCore is needed beyond base R: the report uses base R graphics (pdf(), png()), so no
-# ggplot2, LaTeX or pandoc. flowCore brings cytolib, RProtoBufLib, Biobase, BiocGenerics and
+# Only flowCore is needed beyond base R: the notebook uses base R graphics, so no ggplot2. flowCore brings cytolib, RProtoBufLib, Biobase, BiocGenerics and
 # S4Vectors with it (bioconda recipe bioconductor-flowcore, run dependencies).
 #
 # Checked on anaconda.org, 2026-11-28 (linux-64 builds):
@@ -21,3 +20,6 @@ channels:
 dependencies:
   - r-base=4.5
   - bioconductor-flowcore=2.24.0
+  - r-irkernel           # its Jupyter kernel "R (flow)", for the example notebook
+  - r-rmarkdown          # to knit the notebook in RStudio with "R (flow)"
+  - r-knitr

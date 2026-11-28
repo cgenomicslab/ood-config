@@ -7,6 +7,8 @@
 
 WORKING_DIR=<%= chosen.empty? ? '"$HOME"' : Shellwords.escape(chosen) %>
 WORKING_DIR="${WORKING_DIR/#\~/$HOME}"
+# An example notebook chosen in the form: open the user's copy of it (see before.sh.erb).
+[[ -n "${NB_FOLDER:-}" && -d "$NB_FOLDER" ]] && WORKING_DIR="$NB_FOLDER"
 if [[ -f "$WORKING_DIR" ]]; then
   WORKING_DIR="$(dirname "$WORKING_DIR")"
 elif [[ ! -d "$WORKING_DIR" ]]; then

@@ -2,10 +2,16 @@
 # How the form becomes a Slurm job.
 batch_connect:
   template: "basic"
+  # Passed to the "Connect" button (set in template/before.sh.erb): what to open, and whether the
+  # example notebook was copied now or the user's existing copy is opened.
+  conn_params:
+    - lab_path
+    - nb_state
+    - nb_folder_url
 script:
   native:
     - "--nodes=1"
     - "--cpus-per-task=<%= cores.blank? ? 1 : cores.to_i %>"
     # Counted as 1000 MB per GB, so that the form's maximum fits a node whose memory is
     # configured in round thousands of MB (6 GB is 6000 MB here, not 6144).
-    - "--mem=<%= (memory_gb.blank? ? 2 : memory_gb.to_i) * 1000 %>M"
+    - "--mem=<%= (memory_gb.blank? ? 6 : memory_gb.to_i) * 1000 %>M"

@@ -1,0 +1,87 @@
+---
+# The form users fill in to start JupyterLab.
+# Site-specific values (cluster name, software paths) are marked SITE.
+<%-
+  # The example notebooks that open in JupyterLab: rows of the catalogue whose main file is a
+  # notebook. Read when the portal loads the app, so a new catalogue shows after a portal restart.
+  # SITE: where apply-portal-config.sh installs the notebooks.
+  notebooks = begin
+    File.readlines("/opt/hibu/notebooks/catalogue.tsv", chomp: true).filter_map do |line|
+      f = line.split("\t").map(&:strip)
+      next if line.start_with?("#") || f.size < 6 || !f[0].match?(/\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\z/)
+      next unless f[5].end_with?(".ipynb")
+      { id: f[0], title: f[1] }
+    end
+  rescue StandardError
+    []
+  end
+-%>
+
+# SITE: must match a file in /etc/ood/config/clusters.d/
+cluster: "cglab2"
+
+attributes:
+  environment:
+    label: "Software"
+    widget: select
+    help: |
+      **Lab environment**: the shared installation, the same for everyone.
+      **Container**: a fixed image, identical on every machine.
+      **My own**: a conda environment you created yourself; it must contain `jupyterlab`.
+      The lab's kernels (*Python (analyses)*, *R (flow)*) are offered in all three.
+    options:
+      - [ "Lab environment", "shared", data-hide-own-env-path: true ]
+      - [ "Container", "container", data-hide-own-env-path: true ]
+      - [ "My own conda environment", "own" ]
+  own_env_path:
+    label: "Path to your conda environment"
+    widget: text_field
+    value: "~/miniforge3/envs/myenv"
+    help: "The environment's folder, the one that contains `bin/jupyter-lab`."
+  notebook:
+    label: "Example notebook"
+    widget: select
+    # Not remembered between launches: the next plain JupyterLab starts without a notebook.
+    cacheable: false
+    help: |
+      Optional. You get your own copy in the folder below, the first time only: if you already
+      have one, it is opened as it is and never replaced.
+    options:
+      - [ "None", "none", data-hide-notebook-dir: true ]
+<%- notebooks.each do |n| -%>
+      - [ <%= n[:title].to_json %>, <%= n[:id].to_json %> ]
+<%- end -%>
+  notebook_dir:
+    label: "Copy to"
+    widget: text_field
+    value: "~/notebooks"
+    cacheable: false
+    help: "Your copy goes in a folder with the notebook's name inside this one."
+  bc_num_hours:
+    label: "Hours"
+    value: 1
+    min: 1
+    max: 4
+    help: "The session closes after this many hours. Maximum 4."
+  cores:
+    label: "CPUs"
+    widget: number_field
+    value: 1
+    min: 1
+    max: 8
+  memory_gb:
+    label: "Memory (GB)"
+    widget: number_field
+    value: 6
+    min: 1
+    max: 6
+    help: "The session is stopped if it uses more than this."
+
+form:
+  - environment
+  - own_env_path
+  - notebook
+  - notebook_dir
+  - bc_num_hours
+  - cores
+  - memory_gb

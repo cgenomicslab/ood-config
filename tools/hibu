@@ -13,6 +13,9 @@ One small program, two ways in:
         the same functions offered over the Model Context Protocol on standard input/output,
         for agents that load tools that way (Claude Code, Codex and others)
 
+    hibu storage / reference / notebooks / report / agent / agents / remote / transfer
+        the rest of what it does on a machine set up for it: see hibu --help
+
 It knows nothing about any AI provider and holds no keys. It runs as the user who starts it and
 calls Slurm's own commands, so it can do exactly what that user could do in a terminal, and no
 more. Site limits for jobs submitted through it are read from a small config file.
@@ -21,17 +24,25 @@ Needs only Python 3 and the Slurm command-line tools.
 """
 import argparse
 import configparser
+import errno
 import fcntl
+import getpass
+import http.client
 import json
 import os
 import pwd
 import re
 import shlex
 import shutil
+import signal
 import socket
+import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 VERSION = "0.2.0"
@@ -145,7 +156,7 @@ def remember_job(job_id, record):
     for old in sorted(jobs, key=lambda k: jobs[k].get("submitted", 0))[:-500]:
         del jobs[old]
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = JOBS_FILE.with_suffix(".tmp")
+    tmp = JOBS_FILE.with_suffix(f".tmp{os.getpid()}")
     tmp.write_text(json.dumps(jobs, indent=1))
     tmp.replace(JOBS_FILE)
 
@@ -222,8 +233,11 @@ def submit(command=None, script=None, name="job", cpus=None, mem_gb=None, hours=
 
     job_id = out.strip().split(";")[0]
     log = log_pattern.replace("%j", job_id)
-    remember_job(job_id, {"name": clean, "what": what, "workdir": str(workdir), "log": log,
-                          "cpus": cpus, "mem_gb": mem_gb, "hours": hours, "submitted": int(time.time())})
+    try:                                # the job is submitted; failing to note it must not hide that
+        remember_job(job_id, {"name": clean, "what": what, "workdir": str(workdir), "log": log,
+                              "cpus": cpus, "mem_gb": mem_gb, "hours": hours, "submitted": int(time.time())})
+    except OSError:
+        pass
     return {"job_id": job_id, "name": NAME_PREFIX + clean, "log": log, "workdir": str(workdir),
             "cpus": cpus, "mem_gb": mem_gb, "hours": hours,
             "next": f"Check it with: hibu status {job_id}    Read its output with: hibu log {job_id}"}
@@ -483,6 +497,959 @@ def reference():
     return {"reference": rows, "note": None if rows else "No reference data is listed for this machine."}
 
 
+# ---- Example notebooks ----------------------------------------------------------------------------
+# The originals are in a folder only root can write to, one folder per notebook, listed in
+# catalogue.tsv there. Each user gets their own copy, made once and never replaced.
+
+NOTEBOOKS_DIR = Path(os.environ.get("HIBU_NOTEBOOKS_DIR", "/opt/hibu/notebooks"))
+DEFAULT_NOTEBOOK_COPIES = "~/notebooks"
+NOTEBOOK_FIELDS = ("id", "title", "language", "kernel", "description", "main", "rstudio")
+NOTEBOOK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+
+
+def notebook_catalogue():
+    """Rows of catalogue.tsv as dicts. Lines starting with # and lines with fewer than six fields are
+    skipped; the seventh field (the file RStudio opens) may be missing. A row whose id is not a plain
+    name, or whose files are not plain names inside its folder, is skipped."""
+    rows, path = [], NOTEBOOKS_DIR / "catalogue.tsv"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return rows
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        f = [x.strip() for x in line.split("\t")]
+        if len(f) < 6:
+            continue
+        row = dict(zip(NOTEBOOK_FIELDS, f + [""] * (len(NOTEBOOK_FIELDS) - len(f))))
+        if not NOTEBOOK_ID.fullmatch(row["id"]) or not _plain_relative(row["main"]) \
+                or (row["rstudio"] and not _plain_relative(row["rstudio"])):
+            continue
+        rows.append(row)
+    return rows
+
+
+def _plain_relative(name):
+    p = Path(name)
+    return bool(name) and not p.is_absolute() and ".." not in p.parts and "\\" not in name
+
+
+def _apps_for(row):
+    apps = ["vscode"]
+    if row["main"].endswith(".ipynb"):
+        apps.insert(0, "jupyter")
+    if row["language"].lower() == "r":
+        apps.append("rstudio")
+    return apps
+
+
+def notebooks(to=None):
+    """The example notebooks, which apps can open each, and whether the user already has a copy."""
+    base = Path(to or DEFAULT_NOTEBOOK_COPIES).expanduser()
+    rows = []
+    for row in notebook_catalogue():
+        copy = base / row["id"]
+        rows.append({**row, "apps": _apps_for(row), "available": (NOTEBOOKS_DIR / row["id"]).is_dir(),
+                     "copy": str(copy), "have_copy": copy.is_dir()})
+    return {"notebooks": rows, "copies_in": str(base),
+            "note": None if rows else "No example notebooks are installed on this machine."}
+
+
+def _copy_tree(src, dst):
+    """Copy plain files and folders from src to a new folder dst. Links and anything else that is not
+    a plain file or folder are left out, never followed. The copy belongs to the user and can be
+    written by them, whatever the modes of the originals."""
+    skipped = []
+    umask = os.umask(0)
+    os.umask(umask)
+    os.mkdir(dst, 0o755)
+    for here, dirs, files in os.walk(src, followlinks=False):
+        rel = Path(here).relative_to(src)
+        for d in list(dirs):
+            s = Path(here) / d
+            if s.is_symlink():
+                dirs.remove(d)
+                skipped.append(str(rel / d))
+                continue
+            os.mkdir(Path(dst) / rel / d, 0o755)
+        for name in files:
+            s = Path(here) / name
+            st = os.lstat(s)
+            if not stat.S_ISREG(st.st_mode):
+                skipped.append(str(rel / name))
+                continue
+            t = Path(dst) / rel / name
+            with open(s, "rb") as fin, open(t, "xb") as fout:
+                shutil.copyfileobj(fin, fout)
+            os.chmod(t, (0o755 if st.st_mode & 0o111 else 0o644) & ~umask)
+    return skipped
+
+
+def notebook_get(notebook_id, to=None, root=None):
+    """Copy one example notebook to <to>/<id>/ unless that folder exists already. Returns where the
+    copy is and the files to open. root: the folder Jupyter should show; if the copy is not inside it,
+    the copy's parent is suggested instead (as "root")."""
+    row = next((r for r in notebook_catalogue() if r["id"] == notebook_id), None)
+    if row is None:
+        raise HibuError(f"There is no example notebook called {notebook_id!r}. See: hibu notebooks")
+    src = NOTEBOOKS_DIR / row["id"]
+    if src.is_symlink() or not src.is_dir():
+        raise HibuError(f"The example notebook {row['id']} is listed but not installed ({src}).")
+    base = Path(to or DEFAULT_NOTEBOOK_COPIES).expanduser()
+    if not base.is_absolute():
+        base = Path.home() / base
+    base = Path(os.path.normpath(base))
+    if any(c in str(base) for c in ":,\n"):
+        raise HibuError("The folder for the copy cannot contain a colon, a comma or a line break.")
+    folder = base / row["id"]
+    skipped = []
+    if os.path.lexists(folder):
+        if folder.is_symlink() or not folder.is_dir():
+            raise HibuError(f"{folder} exists and is not a folder; move it away or choose another place.")
+        state = "existing"
+    else:
+        # Copied next to its final place under a temporary name and then renamed, so that a copy
+        # that stops halfway is never taken for the user's own.
+        tmp = base / f".{row['id']}.partial-{os.getpid()}"
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            skipped = _copy_tree(src, tmp)
+            os.rename(tmp, folder)
+            state = "new"
+        except FileExistsError:
+            state = "existing"
+        except OSError as e:
+            if e.errno == errno.ENOTEMPTY:      # another session of the same user got there first
+                state = "existing"
+            else:
+                raise HibuError(f"Could not copy {row['id']} to {folder}: {e}")
+        finally:
+            if os.path.lexists(tmp):
+                shutil.rmtree(tmp, ignore_errors=True)
+    main = folder / row["main"]
+    rstudio = folder / row["rstudio"] if row["rstudio"] else None
+    root_dir = Path(os.path.normpath(Path(root).expanduser())) if root else None
+    if root_dir and folder.is_relative_to(root_dir):
+        jroot = root_dir
+    else:
+        jroot = base
+    opened = main if main.is_file() else folder
+    return {"id": row["id"], "state": state, "folder": str(folder), "main": str(main),
+            "main_exists": main.is_file(), "rstudio": str(rstudio) if rstudio and rstudio.is_file() else "",
+            "kernel": row["kernel"], "root": str(jroot),
+            "lab_path": "lab/tree/" + urllib.parse.quote(str(opened.relative_to(jroot))),
+            "folder_url": urllib.parse.quote(str(folder)), "skipped": skipped}
+
+
+def _notebook_message(r):
+    if r["state"] == "existing":
+        msg = (f"Your copy of {r['id']} is in {r['folder']}. It is opened as it is: it was not replaced "
+               f"by the original. To start again from the original, delete or rename that folder.")
+    else:
+        msg = f"Copied the example notebook {r['id']} to {r['folder']}. This copy is yours."
+    if r["skipped"]:
+        msg += " Left out (links or special files): " + ", ".join(r["skipped"])
+    if not r["main_exists"]:
+        msg += f" {Path(r['main']).name} is not in your copy; the folder is opened instead."
+    return msg
+
+
+# ---- Connected storage: other places the user's data are, reached with rclone ---------------------
+#
+# "Connecting" a storage means adding a remote to the user's own rclone config
+# (~/.config/rclone/rclone.conf, or $RCLONE_CONFIG). The portal's Files app reads that same file
+# (remote_files_enabled) and shows each remote as a place, so nothing else is needed for browsing.
+#
+# Secrets (passwords, app passwords) are typed at a hidden prompt, go to rclone only through its
+# environment or standard input, never on a command line (visible to everyone on the machine) and
+# never in a URL. In the config file they are "obscured", which is NOT encryption: anyone who can
+# read the file can recover them (rclone reveal). The file is mode 0600 in the user's home.
+
+RCLONE_DEFAULT = "/usr/bin/rclone"
+STORAGE_HEALTH = STATE_DIR / "connected-storage.json"
+# Remote names the portal cannot open: "fs" is its name for the local disk, and the others are
+# words in its own addresses (files/api/..., files/edit/..., files/upload/...).
+RESERVED_REMOTES = {"fs", "api", "edit", "upload"}
+STORAGE_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
+# Quick, bounded checks: a server that does not answer must not hold anything up.
+QUICK = ["--contimeout", "5s", "--timeout", "8s", "--low-level-retries", "1", "--retries", "1"]
+
+# What the user is asked for, per kind. Everything else comes from site.conf.
+KINDS = {
+    "nextcloud": "Nextcloud (the institute cloud drive)",
+    "webdav":    "A WebDAV address (Nextcloud elsewhere, a Synology with WebDAV on, others)",
+    "sftp":      "A server you can log in to with SSH (another server, a cluster, a Synology with SFTP on)",
+    "smb":       "A Windows / Synology network share (SMB)",
+    "drive":     "Google Drive",
+    "onedrive":  "Microsoft OneDrive",
+    "dropbox":   "Dropbox",
+}
+OAUTH_KINDS = {"drive", "onedrive", "dropbox"}
+
+
+def _rclone_bin():
+    s = site_config()
+    path = s.get("connections", "rclone", fallback="") if s.has_section("connections") else ""
+    # The one named in site.conf if it is installed; otherwise whichever rclone is on the PATH.
+    if path and os.access(path, os.X_OK):
+        return path
+    return shutil.which("rclone") or RCLONE_DEFAULT
+
+
+def _rclone_conf():
+    """The config file the portal's Files app reads: rclone's default, unless RCLONE_CONFIG says otherwise."""
+    return Path(os.environ.get("RCLONE_CONFIG") or Path.home() / ".config" / "rclone" / "rclone.conf")
+
+
+def _rclone(*args, env=None, stdin=None, timeout=30):
+    """Run rclone; secrets only ever in env or stdin. Returns (code, stdout, stderr); code 124 on timeout."""
+    full_env = {**os.environ, **(env or {})}
+    try:
+        done = subprocess.run([_rclone_bin(), *args], input=stdin, capture_output=True, text=True,
+                              env=full_env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "", "did not answer in time"
+    except OSError as e:
+        raise HibuError(f"rclone could not be started: {e}")
+    return done.returncode, done.stdout, done.stderr
+
+
+def _obscure(secret):
+    code, out, err = _rclone("obscure", "-", stdin=secret + "\n", timeout=10)
+    if code != 0 or not out.strip():
+        raise HibuError("rclone could not store the password.")
+    return out.strip()
+
+
+def _conf_sections():
+    """{name: {option: value}} read from the config file, for our own hibu_* keys. Never printed:
+    it holds obscured passwords and tokens."""
+    path = _rclone_conf()
+    try:
+        text = path.read_text()
+    except OSError:
+        return {}
+    if text.startswith("RCLONE_ENCRYPT_V0:"):
+        raise HibuError(f"{path} is encrypted with a password. The portal cannot use an encrypted rclone "
+                        f"config; connected storage needs the plain one.")
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser.optionxform = str
+    try:
+        parser.read_string(text)
+    except configparser.Error:
+        return {}
+    return {name: dict(parser[name]) for name in parser.sections()}
+
+
+def _remote_types():
+    """{name: type} from "rclone listremotes --long" (remotes from the file and from the environment)."""
+    code, out, err = _rclone("listremotes", "--long", timeout=15)
+    if code != 0:
+        raise HibuError(f"rclone could not list your storages: {err.strip()[-200:]}")
+    found = {}
+    for line in out.splitlines():
+        if ":" in line:
+            name, kind = line.split(":", 1)
+            found[name.strip()] = kind.strip()
+    return found
+
+
+def _kind_of(rtype, options):
+    if rtype == "webdav" and options.get("vendor") == "nextcloud":
+        return "nextcloud"
+    return rtype
+
+
+def connect_offers():
+    """The storages this site offers to connect: the [connect:KEY] sections of site.conf."""
+    cfg, offers = site_config(), []
+    for section in cfg.sections():
+        if not section.startswith("connect:"):
+            continue
+        s, key = cfg[section], section[len("connect:"):]
+        if s.get("kind") not in KINDS or not STORAGE_NAME.fullmatch(key):
+            continue
+        offers.append({"key": key, "kind": s["kind"], "label": s.get("label", KINDS[s["kind"]]),
+                       "help": s.get("help", ""), "url": s.get("url", ""), "host": s.get("host", ""),
+                       "share": s.get("share", ""), "domain": s.get("domain", ""),
+                       "port": s.get("port", ""), "client_id": s.get("client_id", ""),
+                       "client_secret": s.get("client_secret", ""),
+                       "enabled": s.getboolean("enabled", fallback=True)})
+    return [o for o in offers if o["enabled"]]
+
+
+# ---- Listing and health ------------------------------------------------------------------------
+
+def _health():
+    try:
+        return json.loads(STORAGE_HEALTH.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _check_one(name, rtype):
+    """One quick look at a remote: (ok, sentence). Never longer than about 20 seconds."""
+    # Listing the top level is enough to prove the login works. For an SMB server that is the
+    # list of shares.
+    code, out, err = _rclone("lsd", f"{name}:", *QUICK, timeout=20)
+    if code == 0:
+        return True, "connected"
+    return False, _explain(err, code)
+
+
+def _explain(err, code):
+    e = err.lower()
+    if code == 124:
+        return "does not answer (server down, or not reachable from here)"
+    if "401" in e or "unauthorized" in e or "authentication" in e or "logon failure" in e \
+            or "unable to authenticate" in e or "permission denied" in e:
+        return "the user name or password was not accepted"
+    if "invalid_grant" in e or "token" in e and ("expired" in e or "refresh" in e):
+        return "the authorisation has expired; connect it again"
+    if "no such host" in e or "name resolution" in e:
+        return "the server's name is not known here"
+    if "timeout" in e or "connection refused" in e or "no route" in e:
+        return "does not answer (server down, or not reachable from here)"
+    if "x509" in e or "certificate" in e:
+        return "the server's certificate is not trusted"
+    if "knownhosts" in e or "host key" in e:
+        return "the server's identity (host key) does not match what was confirmed"
+    if "404" in e or ("not found" in e and "config file" not in e):
+        return "the address is wrong (not found on the server)"
+    return "error: " + (err.strip().splitlines() or ["unknown"])[-1][-160:]
+
+
+def storage_check():
+    """Check every connected storage at the same time and remember the result (run in the
+    background by storage_list, or by "hibu storage list --check")."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(STATE_DIR / "connected-storage.lock", "w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return _health()                 # a check is running already
+        types, results = _remote_types(), {}
+
+        def run(n, t):
+            results[n] = _check_one(n, t)
+        threads = [threading.Thread(target=run, args=(n, t), daemon=True) for n, t in types.items()]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(25)
+        now = int(time.time())
+        health = {n: {"ok": ok, "status": why, "checked": now} for n, (ok, why) in results.items()}
+        fd, tmp = tempfile.mkstemp(dir=STORAGE_HEALTH.parent, prefix=".connected-storage.")     # 0600
+        with os.fdopen(fd, "w") as fh:
+            fh.write(json.dumps(health))
+        os.replace(tmp, STORAGE_HEALTH)
+        return health
+
+
+def storage_list(check=False, max_age=600):
+    """The user's connected storages: name, kind, label, and the last health check. Fast: the
+    check itself runs in the background, at most every 10 minutes, unless check=True."""
+    types, options = _remote_types(), _conf_sections()
+    if check:
+        health = storage_check()
+    else:
+        health = _health()
+        if any(time.time() - health.get(n, {}).get("checked", 0) > max_age for n in types):
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "storage-check"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+    labels = {o["key"]: o["label"] for o in connect_offers()}
+    rows = []
+    for name, rtype in sorted(types.items()):
+        opts = options.get(name, {})
+        kind = _kind_of(rtype, opts)
+        h = health.get(name, {})
+        rows.append({"name": name, "type": rtype, "kind": kind,
+                     "label": opts.get("hibu_label") or labels.get(opts.get("hibu_offer", ""))
+                              or KINDS.get(kind, rtype),
+                     "start": opts.get("hibu_start", "/"),
+                     "hibu_offer": opts.get("hibu_offer", ""),       # empty: not connected through the portal
+                     "as": opts.get("user", ""),
+                     "openable": name not in RESERVED_REMOTES,
+                     "ok": h.get("ok"), "status": h.get("status", "not checked yet"),
+                     "checked": _when(h["checked"]) if h.get("checked") else None})
+    names = {r["name"] for r in rows}
+    grants = []
+    for g in grant_offers():
+        pending = _grant_state(g["key"])
+        fresh = bool(pending) and time.time() - pending.get("started", 0) < 20 * 60
+        link = pending.get("open") if fresh and str(pending.get("open", "")).startswith(g["url"] + "/") else None
+        grants.append({**g, "connected": g["key"] in names, "waiting": fresh,
+                       "approved": fresh and bool(pending.get("granted")), "open": link,
+                       "as": next((r["as"] for r in rows if r["name"] == g["key"]), "")})
+    return {"connected": rows, "grants": grants,
+            "offers": [{k: o[k] for k in ("key", "kind", "label", "help")} for o in connect_offers()],
+            "note": None if rows else "No storage connected. Connect one on the portal's Data and storage page."}
+
+
+# ---- Connecting ----------------------------------------------------------------------------------
+
+def _ask(question, default=None, secret=False, optional=False):
+    """Ask one thing. With a default, Enter takes it. With optional, Enter alone means "nothing".
+    A secret is typed without being shown."""
+    shown = f"{question} [{default}]: " if default else f"{question}: "
+    while True:
+        answer = (getpass.getpass(shown) if secret else input(shown)).strip()
+        if not answer and default:
+            return default
+        if not answer and optional:
+            return ""
+        if answer and "\n" not in answer and "\r" not in answer:
+            return answer
+
+
+def _reachable(host, port):
+    """Whether a server answers on a port at all, before the user is asked for a password."""
+    try:
+        with socket.create_connection((host, int(port)), timeout=6):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def _free_name(wanted, existing):
+    base = name = wanted if STORAGE_NAME.fullmatch(wanted) else "storage"
+    n = 2
+    while name in existing or name in RESERVED_REMOTES:
+        name, n = f"{base}-{n}", n + 1
+    return name
+
+
+def _env_remote(options):
+    """A remote that exists only in the environment of one rclone call: used to test a connection
+    before anything is written to the config file."""
+    return {f"RCLONE_CONFIG_HIBUTEST_{k.upper()}": v for k, v in options.items()}
+
+
+def _test(options, path=""):
+    # An empty config file of its own: some backends write what they learn back into the config
+    # (sftp saves "shell_type"), and that must not leave a stray [hibutest] in the user's file.
+    with tempfile.TemporaryDirectory() as scratch:
+        empty = Path(scratch) / "rclone.conf"
+        empty.touch(mode=0o600)             # otherwise rclone's "config file not found" notice is all we read
+        env = {**_env_remote(options), "RCLONE_CONFIG": str(empty)}
+        code, out, err = _rclone("lsd", f"hibutest:{path}", *QUICK, env=env, timeout=25)
+    return (True, "connected") if code == 0 else (False, _explain(err, code))
+
+
+def _write_remote(name, options):
+    """Add one [name] section at the end of the config file, keeping everything else as it is.
+    The file stays private to the user (0600); the change is atomic, under a lock."""
+    conf = _rclone_conf()
+    conf.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    where = conf.parent.stat()
+    if where.st_uid != os.getuid() or where.st_mode & 0o022:
+        raise HibuError(f"{conf.parent} is not yours alone (others can write there); nothing was saved. "
+                        f"Fix it with: chmod go-w {shlex.quote(str(conf.parent))}")
+    if conf.is_symlink():
+        raise HibuError(f"{conf} is a link to another file; connected storage is not saved through links.")
+    for k, v in options.items():
+        if not re.fullmatch(r"[a-z_]+", k) or any(c in str(v) for c in "\r\n"):
+            raise HibuError("A value contains a line break; nothing was saved.")
+    with open(conf.parent / ".hibu-rclone.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        old = conf.read_text() if conf.exists() else ""
+        if old.startswith("RCLONE_ENCRYPT_V0:"):
+            raise HibuError(f"{conf} is encrypted; connected storage needs the plain one.")
+        if re.search(rf"^\[{re.escape(name)}\]\s*$", old, re.M):
+            raise HibuError(f"A storage called {name} exists already.")
+        block = f"\n[{name}]\n" + "".join(f"{k} = {v}\n" for k, v in options.items())
+        fd, tmp = tempfile.mkstemp(dir=conf.parent, prefix=".rclone.conf.")     # 0600, a name nobody can guess
+        with os.fdopen(fd, "w") as fh:
+            fh.write(old.rstrip("\n") + "\n" + block if old.strip() else block.lstrip("\n"))
+        os.replace(tmp, conf)
+        os.chmod(conf, 0o600)
+
+
+def _known_host(host, port):
+    """Make sure the server's SSH host key is in ~/.ssh/known_hosts, asking the user to confirm a
+    new one. Returns the known_hosts path for rclone's known_hosts_file."""
+    kh = Path.home() / ".ssh" / "known_hosts"
+    entry = host if str(port) in ("", "22") else f"[{host}]:{port}"
+    if kh.exists() and subprocess.run(["ssh-keygen", "-F", entry, "-f", str(kh)], capture_output=True).returncode == 0:
+        return str(kh)
+    scan = subprocess.run(["ssh-keyscan", "-T", "5", "-p", str(port or 22), host],
+                          capture_output=True, text=True, timeout=20)
+    keys = [l for l in scan.stdout.splitlines() if l and not l.startswith("#")]
+    if not keys:
+        raise HibuError(f"{host} did not answer on port {port or 22}.")
+    prints = subprocess.run(["ssh-keygen", "-lf", "-"], input="\n".join(keys) + "\n",
+                            capture_output=True, text=True).stdout.strip()
+    first = (prints.splitlines() or [""])[0].split()
+    shown = first[1] if len(first) > 1 else prints
+    print(f"\nThis is the first connection to {host} from here. Its fingerprint is\n  {shown}\n"
+          f"On a network you trust this is normally fine; the server's administrator can confirm it.")
+    if input("Go on? (y/n) ").strip().lower() not in ("y", "yes"):
+        raise HibuError("Not connected: the server was not trusted.")
+    kh.parent.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(kh, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as fh:
+        fh.write("\n".join(keys) + "\n")
+    return str(kh)
+
+
+def _sftp_start(options):
+    """The folder the Files app should open on an SFTP server. The portal always asks for absolute
+    paths (NAME:/...), which on SFTP is the server's root, not the user's home; so the home folder
+    is guessed and checked. "/" if the guess is wrong."""
+    for guess in (f"/home/{options.get('user', '')}", f"/Users/{options.get('user', '')}", f"/homes/{options.get('user', '')}"):
+        with tempfile.TemporaryDirectory() as scratch:
+            env = {**_env_remote(options), "RCLONE_CONFIG": str(Path(scratch) / "rclone.conf")}
+            code, out, err = _rclone("lsjson", "--stat", f"hibutest:{guess}", *QUICK, env=env, timeout=20)
+        if code == 0 and '"IsDir":true' in out.replace(" ", ""):
+            return guess
+    return "/"
+
+
+def _nextcloud_id(base, user, secret):
+    """Log in to a Nextcloud and return the user's id there. Raises HibuError with the reason if the
+    login is refused. The password travels in the request's header, over https."""
+    import base64
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(f"{base}/ocs/v2.php/cloud/user?format=json", headers={
+        "OCS-APIRequest": "true", "Accept": "application/json", "User-Agent": "hibu",
+        "Authorization": "Basic " + base64.b64encode(f"{user}:{secret}".encode()).decode()})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as reply:
+            data = json.load(reply)
+        uid = str(data["ocs"]["data"]["id"])
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            raise HibuError("The cloud did not accept that user name and password. If you log in to the cloud through "
+                            "the institute's login page or with a second step, an ordinary password does not work "
+                            "here: make an app password in the cloud's settings (Security) and use that.")
+        if e.code in (403, 429):
+            raise HibuError("The cloud refused the request for now (too many attempts, or access from here is not "
+                            "allowed). Wait a few minutes and try again.")
+        raise HibuError(f"The cloud answered with an error ({e.code}).")
+    except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as e:
+        raise HibuError(f"The cloud could not be reached or gave an answer that was not understood ({type(e).__name__}).")
+    if not uid or any(c in uid for c in "\r\n/"):
+        raise HibuError("The cloud gave an unexpected user id.")
+    return uid
+
+
+def _questions(kind, offer):
+    """Ask what this kind needs. Returns (rclone options without secrets, {option: secret}, start path, label)."""
+    me = _me()
+    if kind == "nextcloud":
+        base = offer.get("url") or _ask("Address of the Nextcloud (https://...)")
+        base = base.rstrip("/")
+        user = _ask("User name", me)
+        secret = _ask("Password (what you type stays invisible)", secret=True)
+        # The address of someone's files uses their Nextcloud id, which is often not the name they
+        # log in with (with an institute directory it can be a long code). The cloud is asked for it.
+        print("Checking the login ...")
+        uid = _nextcloud_id(base, user, secret)
+        url = f"{base}/remote.php/dav/files/{urllib.parse.quote(uid)}/"
+        return {"type": "webdav", "vendor": "nextcloud", "url": url, "user": user}, {"pass": secret}, "/", None
+    if kind == "webdav":
+        url = offer.get("url") or _ask("WebDAV address (https://...)")
+        if not url.startswith(("https://", "http://")):
+            raise HibuError("A WebDAV address starts with https://")
+        if re.match(r"https?://[^/]*@", url):
+            raise HibuError("Give the address without a user name or password in it; they are asked for next.")
+        if url.startswith("http://"):
+            print("Warning: http:// sends your password unencrypted over the network.")
+        user = _ask("User name", me)
+        secret = _ask("Password (what you type stays invisible)", secret=True)
+        return {"type": "webdav", "vendor": "other", "url": url, "user": user}, {"pass": secret}, "/", None
+    if kind == "sftp":
+        host = offer.get("host") or _ask("Server name (for example server.example.org)")
+        if not REMOTE_HOST.fullmatch(host):
+            raise HibuError("That is not a server name.")
+        port = offer.get("port") or "22"
+        if not _reachable(host, port):
+            raise HibuError(f"{host} does not answer from this machine (SSH, port {port}). Nothing was asked or saved.")
+        user = _ask("Your user name there", me)
+        opts = {"type": "sftp", "host": host, "user": user, "known_hosts_file": _known_host(host, port)}
+        if port != "22":
+            opts["port"] = port
+        # A password is the normal case. An SSH key is offered only to people who have one here.
+        keyfile = next((str(p) for p in (Path.home() / ".ssh" / n for n in ("id_ed25519", "id_ecdsa", "id_rsa"))
+                        if p.exists()), None)
+        if keyfile and _ask(f"Use your SSH key {keyfile} instead of a password? (y/n)", "n").lower().startswith("y"):
+            opts["key_file"] = keyfile
+            return opts, {}, "", None
+        return opts, {"pass": _ask("Password there (what you type stays invisible)", secret=True)}, "", None
+    if kind == "smb":
+        host = offer.get("host") or _ask("Server name or address (for example nas.example.org)")
+        if not REMOTE_HOST.fullmatch(host):
+            raise HibuError("That is not a server name.")
+        if not _reachable(host, offer.get("port") or 445):
+            raise HibuError(f"{host} does not answer from this machine (file sharing, port 445). It may be switched "
+                            f"off on the server or blocked on the network. Nothing was asked or saved.")
+        user = _ask("User name there", me)
+        secret = _ask("Password there (what you type stays invisible)", secret=True)
+        share = offer.get("share") or _ask("Shared folder to open first (Enter for the list of all)", optional=True)
+        opts = {"type": "smb", "host": host, "user": user}
+        domain = offer.get("domain") or ""
+        if domain:
+            opts["domain"] = domain
+        return opts, {"pass": secret}, (f"/{share}" if share else "/"), None
+    raise HibuError(f"Unknown kind {kind}.")
+
+
+def storage_connect(key=None, name=None):
+    """Ask a few questions in the terminal, test the connection, and only then save it."""
+    if not sys.stdin.isatty():
+        raise HibuError("Connecting a storage asks for a password, so it needs a terminal: hibu storage connect")
+    offers = {o["key"]: o for o in connect_offers()}
+    if key in offers:
+        offer = offers[key]
+    elif key in KINDS:
+        offer = {"key": key, "kind": key, "label": KINDS[key]}
+    else:
+        choices = list(offers.values()) + [{"key": k, "kind": k, "label": f"Other: {KINDS[k]}"}
+                                           for k in ("webdav", "sftp", "smb")]
+        print("\nWhich storage do you want to connect?\n")
+        for n, o in enumerate(choices, 1):
+            print(f"  {n}. {o['label']}")
+        while True:
+            a = input(f"\nNumber (1-{len(choices)}): ").strip()
+            if a.isdigit() and 1 <= int(a) <= len(choices):
+                offer = choices[int(a) - 1]
+                break
+    kind = offer["kind"]
+    existing = _remote_types()
+    name = _free_name(name or offer["key"], existing)
+    print(f"\nConnecting: {offer['label']}  (it will appear as \"{name}\")\n")
+    if kind in OAUTH_KINDS:
+        return _connect_oauth(name, offer)
+    if offer.get("help"):
+        print(offer["help"] + "\n")
+    for attempt in range(3):
+        try:
+            opts, secrets, start, _ = _questions(kind, offer)
+        except HibuError as e:              # refused before the test, e.g. the cloud's login
+            print(f"Not connected: {e}")
+            if attempt < 2 and input("Try again? (y/n) ").strip().lower() in ("", "y", "yes"):
+                continue
+            break
+        hidden = {k: _obscure(v) for k, v in secrets.items()}
+        print("Checking the connection ...")
+        ok, why = _test({**opts, **hidden}, start.lstrip("/"))
+        if ok and kind == "sftp":
+            start = _sftp_start({**opts, **hidden})
+        if ok:
+            _write_remote(name, {**opts, **hidden, "hibu_offer": offer["key"], "hibu_start": start})
+            return {"connected": name, "kind": kind, "label": offer["label"],
+                    "next": f"Open it in Files: it is listed as \"{name}\" after Help, Restart Web Server, "
+                            f"and at once on the Data page."}
+        print(f"Not connected: {why}.")
+        if attempt < 2 and input("Try again? (y/n) ").strip().lower() not in ("", "y", "yes"):
+            break
+    raise HibuError("Nothing was saved.")
+
+
+def _connect_oauth(name, offer):
+    """Google Drive, OneDrive, Dropbox: the provider's own login page, in the user's browser.
+    rclone waits on 127.0.0.1:53682 of THIS machine for the provider to send the browser back;
+    the user's browser is elsewhere, so that last step fails in the browser, and the user copies the
+    address it shows into this terminal, which hands it to rclone here."""
+    kind = offer["kind"]
+    # The login's answer arrives on a port of this machine that every local user can reach, and
+    # with this rclone another user could capture it and gain access to the cloud account. So it
+    # is offered only where the site says no one else has a login on the machine.
+    site = site_config()
+    if not (site.has_section("connections") and site["connections"].getboolean("cloud_logins", fallback=False)):
+        raise HibuError(f"{KINDS[kind]} cannot be connected on this machine: its login cannot be done safely "
+                        f"on a machine that other people also log in to.")
+    args = ["config", "create", name, kind]
+    if kind == "drive":
+        args += ["scope=drive"]
+        if not offer.get("client_id"):
+            print("Note: without a registration of the institute's own, this uses the transfer tool's shared one,\n"
+                  "which Google is retiring. If Google refuses the login, Google Drive cannot be connected here yet.")
+    if offer.get("client_id"):
+        # An app's client id/secret for a desktop app is not a user secret (it ships with the app);
+        # it is in site.conf, which everyone here can read.
+        args += [f"client_id={offer['client_id']}", f"client_secret={offer.get('client_secret', '')}"]
+    proc = subprocess.Popen([_rclone_bin(), *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True,
+                            env={**os.environ, "BROWSER": "true", "DISPLAY": ""}, start_new_session=True)
+    try:
+        link = None
+        deadline = time.time() + 20
+        while time.time() < deadline and link is None:
+            line = proc.stdout.readline()
+            if not line:
+                break
+            m = re.search(r"(http://127\.0\.0\.1:53682/auth\?state=[A-Za-z0-9_-]+)", line)
+            link = m.group(1) if m else None
+            if "address already in use" in line:
+                raise HibuError("Someone else on this machine is connecting a cloud drive right now. Try again in a few minutes.")
+        if not link:
+            raise HibuError("rclone did not start the login.")
+        state = urllib.parse.parse_qs(urllib.parse.urlsplit(link).query)["state"][0]
+        c = http.client.HTTPConnection("127.0.0.1", 53682, timeout=5)
+        c.request("GET", urllib.parse.urlsplit(link).path + "?" + urllib.parse.urlsplit(link).query)
+        provider = c.getresponse().getheader("Location")
+        if not provider or not provider.startswith("https://"):
+            raise HibuError("rclone did not give the provider's login page.")
+        print("1. Open this address in your browser (copy it with the mouse), and log in:\n\n"
+              f"{provider}\n\n"
+              "2. After you allow access, the browser shows an error page such as \"This site can't be\n"
+              "   reached\" at an address starting with http://127.0.0.1:53682/ or http://localhost:53682/.\n"
+              "   That is expected. Copy that whole address from the browser's address bar.\n")
+        back = getpass.getpass("3. Paste it here (it is not shown) and press Enter: ").strip()
+        u = urllib.parse.urlsplit(back)
+        q = urllib.parse.parse_qs(u.query)
+        if u.scheme != "http" or u.netloc not in ("127.0.0.1:53682", "localhost:53682") \
+                or q.get("state", [""])[0] != state or not q.get("code"):
+            raise HibuError("That is not the address the login sent you to. Nothing was saved.")
+        c = http.client.HTTPConnection("127.0.0.1", 53682, timeout=10)
+        c.request("GET", (u.path or "/") + "?" + u.query)
+        c.getresponse().read()
+        rest = proc.communicate(timeout=60)[0]
+        if proc.returncode != 0:
+            raise HibuError("The provider refused: " + (rest.strip().splitlines() or ["no reason given"])[-1][-200:])
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(10)               # frees port 53682 for the next person
+    ok, why = _check_one(name, kind)
+    return {"connected": name, "kind": kind, "label": offer["label"], "check": why,
+            "next": f"Listed in Files as \"{name}\" after Help, Restart Web Server."}
+
+
+# ---- Connecting a Nextcloud by approving at the cloud itself -----------------------------------------
+#
+# The cloud's own "grant access" page (Nextcloud's login flow for applications): the person logs
+# in at the cloud, in their browser, the way they always do, and presses Grant. The cloud then
+# hands this tool a key of its own making for that person. No password is typed here, none is
+# seen by the portal, and the key can be cancelled at the cloud (Security > Devices & sessions).
+
+def _grant_offer(key):
+    """The site's settings for a cloud that is connected by approval: [grant:KEY] in site.conf."""
+    cfg = site_config()
+    if not STORAGE_NAME.fullmatch(str(key)) or key in RESERVED_REMOTES or not cfg.has_section(f"grant:{key}"):
+        raise HibuError(f"'{key}' is not a storage this site offers.")
+    g = cfg[f"grant:{key}"]
+    url = (g.get("url") or "").rstrip("/")
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._/-]*)?", url):
+        raise HibuError(f"The address of '{key}' in site.conf must be an https address.")
+    return {"key": key, "label": g.get("label", key), "url": url, "note": g.get("note", "")}
+
+
+def grant_offers():
+    cfg, out = site_config(), []
+    for section in cfg.sections():
+        if section.startswith("grant:"):
+            try:
+                out.append(_grant_offer(section[len("grant:"):]))
+            except HibuError:
+                pass
+    return out
+
+
+def _grant_file(key):
+    return STATE_DIR / f"grant-{key}.json"
+
+
+def _post_json(url, fields=None, timeout=20):
+    import urllib.error
+    import urllib.request
+    data = urllib.parse.urlencode(fields or {}).encode()
+    request = urllib.request.Request(url, data=data, method="POST",
+                                     headers={"User-Agent": "HIBU OnDemand", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
+            return reply.status, json.load(reply)
+    except urllib.error.HTTPError as e:
+        return e.code, None
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise HibuError(f"The cloud could not be reached ({type(e).__name__}).")
+
+
+def _grant_state(key):
+    try:
+        state = json.loads(_grant_file(key).read_text())
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _grant_save(key, state):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=STATE_DIR, prefix=".grant.")          # 0600
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps(state))
+    os.replace(tmp, _grant_file(key))
+
+
+def storage_grant_start(key, again=False):
+    """Ask the cloud for a page where the person can approve the connection. Returns its address.
+    A request that is still valid is reused, so that a second tab does not cancel the first."""
+    offer = _grant_offer(key)
+    if key in _remote_types():
+        raise HibuError(f"{offer['label']} is connected already.")
+    state = _grant_state(key)
+    fresh = time.time() - state.get("started", 0) < 20 * 60
+    if fresh and state.get("granted"):
+        return {"label": offer["label"], "open": None, "valid_minutes": 20, "note": "Already approved; finishing."}
+    if fresh and not again and str(state.get("open", "")).startswith(offer["url"] + "/"):
+        return {"label": offer["label"], "open": state["open"], "valid_minutes": 20}
+    code, reply = _post_json(offer["url"] + "/index.php/login/v2")
+    try:
+        login, token, endpoint = reply["login"], reply["poll"]["token"], reply["poll"]["endpoint"]
+    except (TypeError, KeyError):
+        raise HibuError(f"{offer['label']} does not offer this way of connecting (answer {code}).")
+    # Both addresses must belong to that same cloud: nothing else is ever opened or asked.
+    if not str(login).startswith(offer["url"] + "/") or not str(endpoint).startswith(offer["url"] + "/"):
+        raise HibuError("The cloud answered with an address that is not its own; stopped.")
+    _grant_save(key, {"token": token, "endpoint": endpoint, "open": login, "started": int(time.time())})
+    return {"label": offer["label"], "open": login, "valid_minutes": 20}
+
+
+def storage_grant_finish(key):
+    """After the person pressed Grant at the cloud: fetch the key the cloud made and save the
+    connection. The cloud gives that key once only, so it is put away safely the moment it
+    arrives, before anything else that could fail; a second try then carries on from there."""
+    offer = _grant_offer(key)
+    if key in _remote_types():
+        _grant_file(key).unlink(missing_ok=True)
+        return {"connected": True, "name": key, "label": offer["label"], "note": f"{offer['label']} is connected."}
+    state = _grant_state(key)
+    if not state:
+        raise HibuError("No connection is waiting to be approved. Start again with Connect.")
+    if state.get("granted") and time.time() - state.get("started", 0) > 60 * 60:
+        _grant_file(key).unlink(missing_ok=True)
+        raise HibuError("That approval was left unfinished for over an hour and has been dropped. Start again "
+                        "with Connect; the unused entry can be removed at the cloud (Security, Devices & sessions).")
+    if not state.get("granted"):
+        if time.time() - state.get("started", 0) > 20 * 60:
+            _grant_file(key).unlink(missing_ok=True)
+            raise HibuError("That request is more than 20 minutes old and no longer valid. Start again with Connect.")
+        code, reply = _post_json(state["endpoint"], {"token": state["token"]})
+        if code == 404:
+            return {"connected": False, "note": "Not approved yet. Log in at the cloud, press Grant access, then come back here."}
+        try:
+            user, secret = str(reply["loginName"]), str(reply["appPassword"])
+        except (KeyError, TypeError):
+            raise HibuError(f"The cloud did not give the expected answer (code {code}). Try again in a few minutes.")
+        # Put away at once, in the user's own 0600 file: the cloud will not repeat it. It stays
+        # there only until the connection is saved, a moment later, or the request expires.
+        state = {"granted": {"user": user, "secret": secret}, "started": state.get("started", 0)}
+        _grant_save(key, state)
+    user, secret = state["granted"]["user"], state["granted"]["secret"]
+    hidden = {"pass": _obscure(secret)}
+    try:
+        uid = _nextcloud_id(offer["url"], user, secret)
+    except HibuError as e:
+        raise HibuError(f"The cloud approved, but then: {e} Press the button again in a moment; "
+                        f"you do not need to approve a second time.")
+    options = {"type": "webdav", "vendor": "nextcloud", "user": user,
+               "url": f"{offer['url']}/remote.php/dav/files/{urllib.parse.quote(uid)}/"}
+    _write_remote(key, {**options, **hidden, "hibu_offer": key, "hibu_label": offer["label"], "hibu_start": "/"})
+    _grant_file(key).unlink(missing_ok=True)
+    ok, why = _test({**options, **hidden})
+    note = f"{offer['label']} is connected as {user}. It opens in Files like a folder."
+    if not ok:
+        note = f"{offer['label']} is connected as {user}, but a first look at its files failed: {why}."
+    return {"connected": True, "name": key, "label": offer["label"], "as": user, "note": note}
+
+
+def storage_disconnect(name):
+    """Forget a connected storage on this machine. The password or authorisation is not revoked at
+    the provider: the result says where to do that."""
+    types, opts = _remote_types(), _conf_sections()
+    if name not in types:
+        raise HibuError(f"No connected storage called {name}.")
+    if name not in opts:
+        raise HibuError(f"{name} is not in your rclone config file (it is set elsewhere) and cannot be removed here.")
+    kind = _kind_of(types[name], opts[name])
+    code, out, err = _rclone("config", "delete", name, timeout=15)
+    if code != 0:
+        raise HibuError(f"rclone could not remove it: {err.strip()[-200:]}")
+    revoke = {"nextcloud": "Also delete its app password in Nextcloud: Settings > Security > Devices & sessions.",
+              "drive": "Also remove rclone's access in your Google account: Security > Third-party connections.",
+              "onedrive": "Also remove the app's access in your Microsoft account (My Apps / account privacy settings).",
+              "dropbox": "Also remove rclone in Dropbox: Settings > Connected apps."}.get(kind, "")
+    return {"disconnected": name, "revoke": revoke or None}
+
+
+# ---- Copying between places, as a batch job --------------------------------------------------------
+
+def _endpoint(spec, types):
+    """NAME:path for a connected storage, or an absolute folder on this machine."""
+    if re.match(r"^[a-z][a-z0-9-]{0,30}:", spec):
+        name = spec.split(":", 1)[0]
+        if name not in types:
+            raise HibuError(f"No connected storage called {name}. See: hibu storage list")
+        return spec, types[name]
+    p = Path(spec).expanduser()
+    if not p.is_absolute():
+        raise HibuError(f"{spec}: give a full folder path here (/...) or NAME:folder for a connected storage.")
+    return str(p), "local"
+
+
+def transfer(src, dst, dry_run=False, replace_changed=False, hours=None, workdir=None):
+    """Copy SRC into DST as a batch job. Nothing is ever deleted, and a file that already exists
+    at the destination is never replaced: if it differs (in size or in time stamp), the other
+    files are still copied, that one is reported in the job's log, and the job ends as failed so
+    that it is noticed. A file with the same size and time stamp is taken as the same and skipped."""
+    types = _remote_types()
+    s, s_type = _endpoint(src, types)
+    d, d_type = _endpoint(dst, types)
+    if s.rstrip("/") == d.rstrip("/"):
+        raise HibuError("Source and destination are the same.")
+    if s_type == "local" and not Path(s).exists():
+        raise HibuError(f"{s} does not exist.")
+    opts = ["--stats", "1m", "--stats-one-line", "-v", "--transfers", "4", "--checkers", "8",
+            "--contimeout", "30s", "--timeout", "5m", "--retries", "3"]
+    if not replace_changed:
+        opts.append("--immutable")
+    rclone = _rclone_bin()
+    if dry_run:
+        code, out, err = _rclone("copy", s, d, "--dry-run", *opts, timeout=300)
+        would = [l for l in err.splitlines() if "Skipped copy as --dry-run" in l]
+        if code != 0 and not would:
+            raise HibuError(f"The trial run could not look at both places: {_explain(err, code)}.")
+        return {"dry_run": True, "would_copy_files": len(would), "examples": [l.split(": ", 1)[-1] for l in would[:10]],
+                "problems": [l for l in err.splitlines() if "ERROR" in l][:10],
+                "note": "Nothing was copied. Without --dry-run the same is done as a job."}
+    command = " ".join(shlex.quote(x) for x in [rclone, "copy", s, d, *opts])
+    job = submit(command=f"echo Copying {shlex.quote(s)} '->' {shlex.quote(d)}\n{command}\necho Done.",
+                 name="transfer", cpus=2, mem_gb=2, hours=hours or 4, workdir=workdir or str(Path.home()))
+    job["what"] = f"copy {s} -> {d}" + ("" if replace_changed else " (files that differ at the destination are not replaced)")
+    return job
+
+
+def storage_shell(argv):
+    """Called by the portal's terminal for the pseudo-hosts hibu-storage-connect and
+    hibu-storage-connect-KEY (see hibu-shell-wrapper)."""
+    host = argv[0] if argv else "hibu-storage-connect"
+    key = host[len("hibu-storage-connect"):].lstrip("-") or None
+    try:
+        if not host.startswith("hibu-storage-connect"):
+            print(f"Unknown request '{host}'.")
+        else:
+            result = storage_connect(key)
+            print(f"\nConnected: {result['label']} as \"{result['connected']}\".")
+            if result.get("check") and result["check"] != "connected":
+                print(f"But the first check says: {result['check']}.")
+            print(result["next"])
+    except HibuError as e:
+        print(f"\n{e}")
+    except (EOFError, KeyboardInterrupt):
+        print("\nStopped. Nothing was saved.")
+    except Exception as e:                  # a server that hangs, a full disk: say so, do not just close
+        print(f"\nThat did not work ({type(e).__name__}: {e}). Nothing was saved.")
+    try:
+        input("\nPress Enter to close this terminal.")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return 0
+
+
 def usage(days=30):
     """The user's own usage over the last days: jobs and core-hours."""
     days = max(1, min(int(days), 365))
@@ -519,15 +1486,21 @@ AGENTS = {
 }
 # The tools offered for agent sessions: the program to run, what the user needs for it, and how to
 # pick up an earlier conversation in it.
+# "data" says where what the agent reads goes: every tool that uses a model on the internet sends
+# it outside the institute. Shown wherever a tool is chosen.
 AGENT_TOOLS = {
     "claude":   {"name": "Claude Code", "program": "claude", "needs": "your own Anthropic account",
-                 "resume": "claude -c"},
+                 "resume": "claude -c", "online": True,
+                 "data": "online: what the agent reads is sent to Anthropic, outside the institute"},
     "codex":    {"name": "Codex", "program": "codex", "needs": "your own OpenAI account",
-                 "resume": "codex resume --last"},
+                 "resume": "codex resume --last", "online": True,
+                 "data": "online: what the agent reads is sent to OpenAI, outside the institute"},
     "qwen":     {"name": "Qwen Code", "program": "qwen", "needs": "your own API key (no free tier)",
-                 "resume": "qwen -c"},
-    "opencode": {"name": "OpenCode", "program": "opencode", "needs": "your own key for any provider, or a local model",
-                 "resume": None},
+                 "resume": "qwen -c", "online": True,
+                 "data": "online: what the agent reads is sent to the provider of your key, outside the institute"},
+    "opencode": {"name": "OpenCode", "program": "opencode", "needs": "your own key for any provider",
+                 "resume": None, "online": True,
+                 "data": "online: what the agent reads is sent to the provider of your key, outside the institute"},
 }
 
 
@@ -569,10 +1542,20 @@ def model_slot(check=False, timeout=4):
 def agent_tools():
     """AGENT_TOOLS, and "free" (OpenCode with the site's model, no account) when site.conf offers one."""
     tools = dict(AGENT_TOOLS)
+    # A model that is announced but not there yet: shown, cannot be chosen.
+    cfg = site_config()
+    if cfg.has_section("model-coming") and cfg["model-coming"].get("label"):
+        c = cfg["model-coming"]
+        tools["coming"] = {"name": c["label"], "program": "", "resume": None, "coming": True, "online": False,
+                           "needs": c.get("note") or "not available yet",
+                           "data": "institute: what the agent reads will stay inside the institute"}
     slot = model_slot()
     if slot:
+        local = re.match(r"https?://(127\.|localhost|\[::1\])", slot["endpoint"]) is not None
         tools["free"] = {"name": slot["label"], "program": "opencode", "resume": None, "site_model": True,
-                         "needs": "no account" + (f" ({slot['note']})" if slot["note"] else "")}
+                         "needs": "no account" + (f" ({slot['note']})" if slot["note"] else ""), "online": False,
+                         "data": "local: what the agent reads stays on this machine" if local
+                                 else "institute: what the agent reads stays inside the institute's own model"}
     return tools
 
 
@@ -693,7 +1676,8 @@ def agent_sessions(days=30):
                for t in sorted(totals.values(), key=lambda t: -t["hours"])]
     return {"sessions": rows, "mine": agent_status(), "days": days, "ended_sessions_by_user": history,
             "rules": agent_rules(),
-            "tools": [{"id": k, "name": v["name"], "needs": v["needs"], "installed": _tool_available(v)}
+            "tools": [{"id": k, "name": v["name"], "needs": v["needs"], "installed": _tool_available(v),
+                       "online": v.get("online", True), "data": v.get("data", ""), "coming": bool(v.get("coming"))}
                       for k, v in agent_tools().items()]}
 
 
@@ -712,7 +1696,7 @@ def agent_rules():
 def _tool_available(tool):
     """Whether a tool can be started now: its program is installed and, for the site's own model,
     the model answers (a quick check; a model that is not running refuses at once)."""
-    if not shutil.which(tool["program"]):
+    if tool.get("coming") or not shutil.which(tool["program"]):
         return False
     return bool(model_slot(check=True, timeout=0.7)) if tool.get("site_model") else True
 
@@ -722,7 +1706,7 @@ def _agent_alive(user, tool_id):
     program = agent_tools().get(tool_id, {}).get("program")
     if not program:
         return None
-    pane = subprocess.run(["tmux", "-S", str(_socket(user)), "display-message", "-p", "-t", "agent", "#{pane_pid}"],
+    pane = subprocess.run(["tmux", "-S", str(_socket(user)), "display-message", "-p", "-t", "agent:0.0", "#{pane_pid}"],
                           capture_output=True, text=True).stdout.strip()
     if not pane.isdigit():
         return None
@@ -734,6 +1718,8 @@ def agent_start(tool, workdir=None):
     tools = agent_tools()
     if tool not in tools:
         raise HibuError(f"Unknown tool '{tool}'. Choose one of: {', '.join(tools)}.")
+    if tools[tool].get("coming"):
+        raise HibuError(f"{tools[tool]['name']} is not available yet.")
     if not shutil.which(tools[tool]["program"]):
         raise HibuError(f"{tools[tool]['name']} is not installed on this machine.")
     if tools[tool].get("site_model") and not model_slot(check=True):
@@ -778,6 +1764,7 @@ def agent_run():
         except Exception:
             pass
     lines = [f"HIBU agent session: {tool['name']} in {folder}",
+             f"Privacy: {tool.get('data', '')}.",
              "Heavy work goes to the queue (hibu submit). Closing the browser leaves this running."]
     if tool["resume"]:
         lines.append(f"To continue your previous conversation in this folder, leave the agent and type: {tool['resume']}")
@@ -795,7 +1782,8 @@ def agent_run():
                "printf '%s\\n' " + " ".join(shlex.quote(line) for line in lines) + " ''",
                shlex.quote(program),
                "printf '\\n%s\\n' " + shlex.quote(after),
-               "exec bash -l"]
+               "bash -l",
+               f"tmux -S {shlex.quote(str(_socket(user)))} kill-session -t agent"]
     fd = os.open(launcher, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
     with os.fdopen(fd, "w") as fh:
         fh.write("\n".join(script) + "\n")
@@ -804,6 +1792,23 @@ def agent_run():
                            f"exec /bin/bash {shlex.quote(str(launcher))}"], capture_output=True, text=True)
     if done.returncode != 0:
         raise HibuError(done.stderr.strip() or "tmux could not start the session.")
+    # A narrow panel on the right with the session's time, the user's jobs and the cluster's load.
+    # F2 hides and shows it. It must never stop a session from starting.
+    sock = str(_socket(user))
+    panel = subprocess.run(["tmux", "-S", sock, "split-window", "-h", "-d", "-l", str(PANEL_WIDTH), "-t", "agent:0.0",
+                            f"exec {shlex.quote(_this_program())} agent-panel"], capture_output=True, text=True)
+    if panel.returncode == 0:
+        subprocess.run(["tmux", "-S", sock, "bind-key", "-n", "F2", "resize-pane", "-Z", "-t", "agent:0.0"],
+                       capture_output=True)
+        subprocess.run(["tmux", "-S", sock, "set-option", "-t", "agent", "pane-border-style", "fg=colour240"],
+                       capture_output=True)
+        subprocess.run(["tmux", "-S", sock, "set-option", "-t", "agent", "pane-active-border-style", "fg=colour240"],
+                       capture_output=True)
+        # The window takes the size of the browser tab when someone opens the session; without this
+        # the panel would grow with it and take half the width.
+        keep = f"resize-pane -t agent:0.1 -x {PANEL_WIDTH}"
+        for hook in ("client-attached", "client-resized"):
+            subprocess.run(["tmux", "-S", sock, "set-hook", "-t", "agent", hook, keep], capture_output=True)
     # Tell the system which process is the session, so the unit ends when the terminal program does.
     pid = subprocess.run(["tmux", "-S", str(_socket(user)), "display-message", "-p", "#{pid}"],
                          capture_output=True, text=True).stdout.strip()
@@ -811,6 +1816,139 @@ def agent_run():
         raise HibuError("tmux started but did not report its process id.")
     (_socket(user).parent / "tmux.pid").write_text(pid + "\n")
     return 0
+
+
+PANEL_WIDTH = 34
+# Why a job waits, in Slurm's words and in ours.
+WAITING = {"Resources": "no free CPUs or memory", "Priority": "others are ahead of it",
+           "Dependency": "waits for another job", "BeginTime": "set to start later",
+           "QOSMaxJobsPerUserLimit": "you are at your job limit", "AssocGrpCpuLimit": "your group is at its limit",
+           "AssocGrpMemLimit": "your group is at its limit", "ReqNodeNotAvail": "the node is not available",
+           "PartitionTimeLimit": "asks for too many hours", "JobHeldUser": "held by you", "JobHeldAdmin": "held by the admin"}
+
+
+def _memory_use():
+    """(GB in use by running jobs, GB the scheduler has), for the whole cluster. None if unknown."""
+    try:
+        total = sum(int(x.rstrip("+")) for x in slurm("sinfo", "-h", "-N", "-o", "%m").split())
+        used = 0.0
+        for line in slurm("squeue", "-h", "-t", "R", "-o", "%m|%D").splitlines():
+            mem, nodes = line.split("|")
+            used += (_megabytes(mem) or 0) * (int(nodes) if nodes.isdigit() else 1)
+        return round(used / 1000, 1), round(total / 1000, 1)
+    except (HibuError, ValueError):
+        return None
+
+
+def agent_panel_text(width=PANEL_WIDTH):
+    """The panel beside the agent, as lines of text no wider than the panel."""
+    w = width - 1
+    cut = lambda text: text if len(text) <= w else text[:w - 1] + "…"
+    lines = []
+    me = agent_status()
+    if me:
+        folder = (me.get("folder") or "").replace(str(Path.home()), "~", 1)
+        lines += ["SESSION", cut(me["tool"]), cut(folder), cut(f"ends {me['ends'][5:]}"), cut(f"{me['time_left']} left"),
+                  "renew: hibu agent --renew", ""]
+    use = _session_use()
+    if use:
+        lines += ["THIS SESSION, ON THIS MACHINE", cut(f"CPU     {use['cpus']:.1f} of {use['max_cpus']:g}")]
+        lines += [cut(f"memory  {use['gb']:.1f} of {use['max_gb']:g} GB") if use["max_gb"] else cut(f"memory  {use['gb']:.1f} GB"), ""]
+    lines.append("MY JOBS")
+    try:
+        jobs = status()["jobs"]
+    except HibuError:
+        jobs = None
+    if jobs is None:
+        lines.append("the queue does not answer")
+    elif not jobs:
+        lines.append("none waiting or running")
+    for j in (jobs or [])[:8]:
+        name = j["name"].split("/")[-1]
+        name = name[len(NAME_PREFIX):] if name.startswith(NAME_PREFIX) else name
+        if j["state"] == "RUNNING":
+            lines.append(cut(f"> {j['job_id']} {name}  {j['run_time']}"))
+        else:
+            lines.append(cut(f". {j['job_id']} {name}"))
+            why = WAITING.get(j.get("waiting_because") or "", (j.get("waiting_because") or j["state"]).lower())
+            lines.append(cut(f"  waiting: {why}"))
+    if jobs and len(jobs) > 8:
+        lines.append(f"and {len(jobs) - 8} more: hibu status")
+    done = _recent_jobs()
+    if done:
+        lines += ["", "FINISHED, LAST 2 HOURS"]
+        lines += [cut(f"{d['mark']}{d['job_id']} {d['name']}  {d['ended']}") for d in done]
+        if any(d["mark"] != "ok " for d in done):
+            lines.append("ok done  X failed  -- stopped")
+    lines += ["", "CLUSTER"]
+    try:
+        for part in queue()["partitions"]:
+            lines.append(cut(f"CPUs free  {part['cpus_free']} of {part['cpus_total']}"))
+        mem = _memory_use()
+        if mem:
+            lines.append(cut(f"memory free {max(0, mem[1] - mem[0]):g} of {mem[1]:g} GB"))
+    except HibuError:
+        lines.append("no answer")
+    lines += ["", "F2 hides or shows this", time.strftime("updated %H:%M:%S")]
+    return lines
+
+
+_cpu_before = None
+
+
+def _session_use():
+    """What the agent session is using on this machine right now, from the system's own counters
+    for the session: CPUs busy (averaged since the last look) and memory, with their limits."""
+    global _cpu_before
+    try:
+        group = Path("/sys/fs/cgroup") / Path("/proc/self/cgroup").read_text().strip().split("::", 1)[1].lstrip("/")
+        if "hibu-agent" not in str(group):
+            return None                     # not inside an agent session
+        usec = int(re.search(r"usage_usec (\d+)", (group / "cpu.stat").read_text()).group(1))
+        now, before = time.time(), _cpu_before
+        _cpu_before = (now, usec)
+        cpus = (usec - before[1]) / 1e6 / max(now - before[0], 0.1) if before else 0.0
+        quota, period = (group / "cpu.max").read_text().split()
+        limit = (group / "memory.max").read_text().strip()
+        return {"cpus": max(0.0, cpus), "max_cpus": float(quota) / float(period) if quota != "max" else os.cpu_count(),
+                "gb": int((group / "memory.current").read_text()) / 2**30,
+                "max_gb": int(limit) / 2**30 if limit != "max" else 0}
+    except (OSError, ValueError, AttributeError, IndexError):
+        return None
+
+
+def _recent_jobs(hours=2, most=4):
+    """The user's jobs that ended in the last hours, newest first: so that a job that came and went
+    between two looks at the queue still shows."""
+    try:
+        out = slurm("sacct", "-n", "-P", "-X", "-u", _me(), "-S", f"now-{hours}hours", "-E", "now",
+                    "--format=JobID,State,End,JobName")
+    except HibuError:
+        return []
+    rows = []
+    for line in out.splitlines():
+        f = line.split("|", 3)
+        if len(f) < 4 or not f[0][:1].isdigit() or f[1].split()[0] in ("RUNNING", "PENDING") or "T" not in f[2]:
+            continue
+        if f[3].startswith(("sys/dashboard/", "dev/dashboard/")):
+            continue                        # interactive sessions are not jobs in this sense
+        name = f[3].split("/")[-1]
+        mark = "ok " if f[1].startswith("COMPLETED") else "-- " if f[1].startswith("CANCELLED") else "X  "
+        rows.append({"job_id": f[0], "ok": f[1].startswith("COMPLETED"), "mark": mark, "ended": f[2][11:16],
+                     "name": name[len(NAME_PREFIX):] if name.startswith(NAME_PREFIX) else name, "end": f[2]})
+    return sorted(rows, key=lambda r: r["end"], reverse=True)[:most]
+
+
+def agent_panel(every=10):
+    """Show the panel and refresh it. Runs in the right-hand pane of an agent session."""
+    while True:
+        try:
+            text = "\n".join(agent_panel_text())
+        except Exception as e:              # the panel must never die on a hiccup
+            text = f"(panel: {type(e).__name__})"
+        sys.stdout.write("\033[2J\033[H\033[?25l" + text + "\n")
+        sys.stdout.flush()
+        time.sleep(every)
 
 
 def _attach():
@@ -821,11 +1959,12 @@ def _attach():
 def _choose_tool():
     print("\nWhich AI tool do you want to work with?\n")
     tools = agent_tools()
-    keys = list(tools)
+    keys = [k for k in tools if not tools[k].get("coming")]
     for n, key in enumerate(keys, 1):
         t = tools[key]
         missing = "" if shutil.which(t["program"]) else "   (not installed here)"
         print(f"  {n}. {t['name']:<12} needs {t['needs']}{missing}")
+        print(f"     {'':<12} {t.get('data', '')}")
     while True:
         answer = input(f"\nNumber (1-{len(keys)}): ").strip()
         if answer.isdigit() and 1 <= int(answer) <= len(keys):
@@ -874,7 +2013,7 @@ def agent_shell(argv):
             if input("Stop your agent session and the agent in it? [y/N] ").strip().lower() == "y":
                 agent_stop()
                 print("Stopped.")
-        elif action and action not in agent_tools():
+        elif action and (action not in agent_tools() or agent_tools()[action].get("coming")):
             print(f"Unknown request '{action}'.")
         elif action and agent_status() is None and input(
                 f"Start {agent_tools()[action]['name']} in {folder or Path.home()}? [Y/n] ").strip().lower() not in ("", "y", "yes"):
@@ -1198,10 +2337,281 @@ TOOLS = {
     "storage": (storage, "The storage places of this machine: what each is for, how full it is and how much "
                          "of it is the user's. Check before writing large results.",
                 {"type": "object", "properties": {}}),
+    "connected_storage": (lambda: {k: v for k, v in storage_list().items() if k != "grants"}, "The user's connected storages (cloud drives, network shares, "
+                          "other servers): names, kinds and whether they answer. Read-only. Never copy data to or "
+                          "from them unless the user asks for that copy explicitly.",
+                          {"type": "object", "properties": {}}),
     "reference_data": (reference, "Reference data already on this machine (genomes, databases, datasets) and "
                                   "where it is. Look here before downloading anything.",
                        {"type": "object", "properties": {}}),
 }
+
+
+# ---- Reports: a notebook as a PDF and as one self-contained HTML file -------------------------------
+#
+# Made with Quarto (quarto.org), which brings its own Pandoc and Typst: no LaTeX is needed. By default
+# the report shows the outputs already stored in the notebook and nothing is run. With --run the code
+# is run first, as a job in the queue, on a copy of the notebook (Quarto writes the new outputs back
+# into the file it runs, and the user's own notebook must not change under them).
+
+REPORT_DEFAULTS = {"quarto": "/opt/quarto/bin/quarto", "template": "/opt/hibu/report",
+                   "python": "/opt/conda/envs/jupyter/bin/python", "r": "",
+                   "results": "results", "max_notebook_mb": "200",
+                   "cpus": "4", "mem_gb": "4", "hours": "2"}
+REPORT_KINDS = (".ipynb", ".qmd", ".rmd")
+
+
+def report_config():
+    cfg, site = dict(REPORT_DEFAULTS), site_config()
+    if site.has_section("report"):
+        cfg.update({k: v for k, v in site["report"].items() if k in cfg and v.strip()})
+    return cfg
+
+
+def _cell_source(cell):
+    s = cell.get("source", "")
+    return s if isinstance(s, str) else "".join(x for x in s if isinstance(x, str))
+
+
+def _read_notebook(path, max_mb):
+    size = path.stat().st_size
+    if size > max_mb * 1e6:
+        raise HibuError(f"{path.name} is {size / 1e6:.1f} MB, above the {max_mb:g} MB a report can be made from. "
+                        f"Large notebooks usually hold large outputs (big tables printed in full, many "
+                        f"interactive plots); clear those outputs, save, and try again.")
+    try:
+        nb = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise HibuError(f"{path.name} cannot be read as a notebook (it is not valid notebook JSON).")
+    if not isinstance(nb, dict) or not isinstance(nb.get("cells"), list):
+        raise HibuError(f"{path.name} cannot be read as a notebook (it has no cells).")
+    return nb
+
+
+def _code_cells(nb):
+    return [c for c in nb["cells"] if isinstance(c, dict) and c.get("cell_type") == "code" and _cell_source(c).strip()]
+
+
+def _headings(text):
+    return len(re.findall(r"^#{1,3}\s+\S", text, re.M))
+
+
+def _kernel_dirs():
+    dirs = [Path(p) / "kernels" for p in os.environ.get("JUPYTER_PATH", "").split(os.pathsep) if p]
+    dirs.append(Path(os.environ.get("JUPYTER_DATA_DIR") or Path.home() / ".local" / "share" / "jupyter") / "kernels")
+    python = report_config()["python"]
+    if python:
+        dirs.append(Path(python).parent.parent / "share" / "jupyter" / "kernels")
+    dirs += [Path("/usr/local/share/jupyter/kernels"), Path("/usr/share/jupyter/kernels")]
+    return dirs
+
+
+def _conda_prefix(program):
+    """The conda environment a program belongs to (the folder with conda-meta), or None."""
+    if not program or not str(program).startswith("/"):
+        return None
+    p = Path(program).parent
+    for folder in (p, *p.parents):
+        if (folder / "conda-meta").is_dir():
+            return folder
+    return None
+
+
+def kernel_info(name):
+    """A Jupyter kernel by name, as the user's Jupyter would find it: its kernel.json and the
+    conda environment it runs in. None if there is no such kernel."""
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", name):
+        return None
+    for d in _kernel_dirs():
+        f = d / name / "kernel.json"
+        try:
+            spec = json.loads(f.read_text())
+        except (OSError, ValueError):
+            continue
+        argv = spec.get("argv") if isinstance(spec, dict) else None
+        first = argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else None
+        env = _conda_prefix(first)
+        return {"name": name, "file": str(f), "display_name": str(spec.get("display_name", name)),
+                "language": str(spec.get("language", "")), "program": first, "env": str(env) if env else None}
+    return None
+
+
+def _r_ready(r_program):
+    """Whether this R can render R Markdown (has knitr and rmarkdown). Checked on disk, quickly."""
+    prefix = _conda_prefix(r_program)
+    if not prefix:
+        return True                     # not a conda R: let Quarto say what is missing
+    lib = prefix / "lib" / "R" / "library"
+    return (lib / "knitr").is_dir() and (lib / "rmarkdown").is_dir()
+
+
+def _quarto_error(done):
+    text = (done.stderr or "") + (done.stdout or "")
+    text = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
+    m = re.search(r"NoSuchKernel: No such kernel named (\S+)", text)
+    if m:
+        return f"The kernel '{m.group(1)}' the notebook names is not installed for you here."
+    if "knitr package is not available" in text or "rmarkdown package is not available" in text:
+        return "R Markdown needs the R packages knitr and rmarkdown, which this R does not have."
+    lines = [l for l in text.splitlines() if l.strip() and not l.lstrip().startswith(("(", "[2K"))]
+    return "Quarto could not make the report. Its last messages:\n  " + "\n  ".join(lines[-8:])
+
+
+def report(notebook, formats=("pdf", "html"), hide_code=False, run=False, here=False):
+    """Make a PDF and/or a single-file HTML report from a notebook, in <results>/report/ next to it."""
+    if os.environ.get("HIBU_REPORT"):
+        return {"skipped": True, "note": "A report is being made from this notebook right now; "
+                                         "hibu report inside it does nothing."}
+    cfg = report_config()
+    nb_path = Path(notebook).expanduser()
+    nb_path = nb_path if nb_path.is_absolute() else Path.cwd() / nb_path
+    if not nb_path.is_file():
+        raise HibuError(f"{nb_path} does not exist.")
+    kind = nb_path.suffix.lower()
+    if kind not in REPORT_KINDS:
+        raise HibuError("hibu report works on notebooks (.ipynb) and on R Markdown or Quarto documents (.Rmd, .qmd).")
+    quarto = cfg["quarto"]
+    if not os.access(quarto, os.X_OK):
+        raise HibuError(f"Reports cannot be made on this machine: Quarto is not installed ({quarto}).")
+    folder, stem = nb_path.parent, nb_path.stem
+    if not os.access(folder, os.W_OK):
+        raise HibuError(f"Cannot write in {folder}, where the report is made.")
+    # Inside a Quarto project the whole project would be rendered, into the project's own folders.
+    for up in (folder, *folder.parents):
+        if (up / "_quarto.yml").exists() or (up / "_quarto.yaml").exists():
+            raise HibuError(f"{up} is a Quarto project (it has a _quarto.yml). Render it with quarto itself; "
+                            f"hibu report is for single notebooks.")
+    formats = [f for f in ("pdf", "html") if f in formats] or ["pdf", "html"]
+    max_mb = float(cfg["max_notebook_mb"])
+    notes, toc = [], True
+    if kind == ".ipynb":
+        nb = _read_notebook(nb_path, max_mb)
+        kname = ((nb.get("metadata") or {}).get("kernelspec") or {}).get("name")
+        text = "\n".join(_cell_source(c) for c in nb["cells"] if isinstance(c, dict) and c.get("cell_type") == "markdown")
+        toc = _headings(text) >= 3
+        code = _code_cells(nb)
+        if run:
+            if not kname:
+                raise HibuError("The notebook does not say which kernel runs it. Open it in Jupyter, choose the "
+                                "kernel (top right), save it, and try again.")
+            if not kernel_info(kname):
+                raise HibuError(f"The notebook was written for the kernel '{kname}', which is not installed for "
+                                f"you here (see: jupyter kernelspec list). Open it in Jupyter, choose one of the "
+                                f"kernels offered, save it, and try again.")
+        else:
+            ran = [c for c in code if c.get("execution_count") or c.get("outputs")]
+            if code and not ran:
+                raise HibuError(f"{nb_path.name} has not been run yet: none of its cells has a stored output. "
+                                f"Run it in Jupyter and save it, or let hibu run it: hibu report {shlex.quote(str(nb_path))} --run")
+            if len(ran) < len(code):
+                notes.append(f"{len(code) - len(ran)} of {len(code)} code cells have no output stored; they "
+                             f"appear in the report without results.")
+        saved = time.time() - nb_path.stat().st_mtime
+        notes.append(f"Made from the notebook as last saved, {_left(saved)} ago. Save it first if you changed it since.")
+    else:
+        size = nb_path.stat().st_size
+        if size > max_mb * 1e6:
+            raise HibuError(f"{nb_path.name} is too large ({size / 1e6:.1f} MB, the limit is {max_mb:g} MB).")
+        text = nb_path.read_text(encoding="utf-8", errors="replace")
+        toc = _headings(text) >= 3
+        run = True                      # these hold no outputs: their code is always run
+        if kind == ".rmd" or re.search(r"^```\s*\{r", text, re.M):
+            if not cfg["r"]:
+                raise HibuError("R documents cannot be made into reports here: no R is set up for it "
+                                "([report] r in site.conf). In RStudio, use the Render button instead.")
+            if not _r_ready(cfg["r"]):
+                raise HibuError(f"R documents need the R packages knitr and rmarkdown in {_conda_prefix(cfg['r'])}, "
+                                f"and they are not there. Ask for them to be installed.")
+    out_dir = folder / cfg["results"] / "report"
+    if not str(Path(os.path.realpath(out_dir))).startswith(str(Path(os.path.realpath(folder))) + os.sep):
+        raise HibuError(f"{folder / cfg['results']} leads outside the notebook's folder; reports are only "
+                        f"written inside it.")
+    wanted = [str(out_dir / f"{stem}.{f}") for f in formats]
+
+    if run and not here and not os.environ.get("SLURM_JOB_ID"):
+        if not (Path(load_config()["slurm_bin"]) / "sbatch").exists():
+            raise HibuError("Running the code needs the queue, which cannot be reached from here (this Jupyter "
+                            "runs inside a container). Use a terminal in VS Code or the portal's Terminal for "
+                            "this; or run the notebook here, save it, and use hibu report without --run.")
+        flags = [f"--{f}" for f in formats] if len(formats) == 1 else []
+        command = shlex.join([_this_program(), "report", str(nb_path), *flags, *(["--hide-code"] if hide_code else []),
+                              "--run", "--here"])
+        job = submit(command=command, name=f"report-{stem}", cpus=int(cfg["cpus"]), mem_gb=int(cfg["mem_gb"]),
+                     hours=float(cfg["hours"]), workdir=str(folder))
+        return {"submitted": True, "job_id": job["job_id"], "log": job["log"], "will_write": wanted,
+                "next": f"The notebook is run as job {job['job_id']}, then the report is made. "
+                        f"Follow it with: hibu status {job['job_id']}"}
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    tmp = Path(tempfile.mkdtemp(prefix="hibu-report-"))
+    pw = pwd.getpwuid(os.getuid())
+    home = str(Path.home())
+    shown = nb_path.name                # the file's name; its folder is nobody else's business
+    meta = tmp / "run.json"
+    meta.write_text(json.dumps({"title": stem, "author": pw.pw_gecos.split(",")[0] or pw.pw_name,
+                                "date": time.strftime("%Y-%m-%d"), "subtitle": shown}))
+    template = Path(cfg["template"]) / "report.yml"
+    # Quarto is always given a copy under a name of its own. It writes its working files next to
+    # the document, named after it (<name>.typ, <name>.pdf, ...): made from the copy, they can
+    # never replace a file of the user's, and with --run the user's notebook is not changed.
+    tag = f".hibu-report-{os.getpid()}"
+    source = folder / f"{tag}-{nb_path.name}"
+    shutil.copyfile(nb_path, source)
+    # If the job is stopped (time limit, cancel), still clean up.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    # Quarto leaves a .quarto folder and <name>_files beside the document; they are removed again
+    # unless they were there before.
+    leftovers = [p for p in (folder / ".quarto", folder / f"{source.stem}_files") if not p.exists()]
+    env = dict(os.environ, HIBU_REPORT="1", QUARTO_PYTHON=cfg["python"])
+    if cfg["r"]:
+        env["QUARTO_R"] = cfg["r"]
+    written = []
+    try:
+        render_from, kept_md = source, None
+        for n, fmt in enumerate(formats):
+            target = f"{tag}.{fmt}"
+            args = [quarto, "render", "./" + render_from.name, "--to", "typst" if fmt == "pdf" else "html",
+                    "-o", target]
+            if template.is_file():
+                args += ["--metadata-file", str(template)]
+            args += ["--metadata-file", str(meta)]
+            if hide_code:
+                args += ["-M", "echo:false"]
+            if toc:
+                args += ["-M", "toc:true"]
+            if run and n == 0:
+                if kind == ".ipynb":
+                    args.append("--execute")
+                else:               # run once; the second format is made from the kept result
+                    args += ["-M", "keep-md:true"]
+            done = subprocess.run(args, cwd=folder, env=env, capture_output=True, text=True, errors="replace",
+                                  timeout=max(300.0, float(cfg["hours"]) * 3600 - 300))
+            if done.returncode != 0 or not (folder / target).is_file():
+                raise HibuError(_quarto_error(done))
+            final = out_dir / f"{stem}.{fmt}"
+            os.replace(folder / target, final)
+            written.append(str(final))
+            if run and n == 0 and kind != ".ipynb":
+                md = folder / f"{source.stem}.{'typst' if fmt == 'pdf' else 'html'}.md"
+                if md.is_file():
+                    render_from = kept_md = md
+        if run and kind == ".ipynb":
+            os.replace(source, out_dir / f"{stem}.executed.ipynb")
+            written.append(str(out_dir / f"{stem}.executed.ipynb"))
+            notes.append("The notebook as it was run is kept beside the report (.executed.ipynb); your own "
+                         "notebook was not changed.")
+    except subprocess.TimeoutExpired:
+        raise HibuError(f"Making the report took longer than {cfg['hours']} hours and was stopped.")
+    finally:
+        working = [folder / f"{source.stem}.{ext}" for ext in ("typ", "pdf", "html", "tex", "typst.md", "html.md")]
+        for p in [source, kept_md, *working, *(folder / f"{tag}.{f}" for f in formats)]:
+            if p and p.is_file():
+                p.unlink()
+        for p in leftovers:
+            shutil.rmtree(p, ignore_errors=True)
+        shutil.rmtree(tmp, ignore_errors=True)
+    return {"written": written, "seconds": round(time.time() - started, 1), "notes": notes}
 
 
 # ---- Model Context Protocol server (JSON-RPC 2.0, one message per line, on stdin/stdout) --------
@@ -1300,15 +2710,49 @@ def main():
     s.add_argument("job_id")
     sub.add_parser("queue", help="how busy the cluster is now")
     sub.add_parser("limits", help="what a job may ask for, and the partitions")
-    sub.add_parser("storage", help="the storage places here: what each is for, how full, how much is yours")
+    s = sub.add_parser("storage", help="the storage places here; with a subcommand, your connected storages")
+    ss = s.add_subparsers(dest="storage_cmd")            # not required: plain "hibu storage" is unchanged
+    r = ss.add_parser("list", help="your connected storages and whether they answer")
+    r.add_argument("--check", action="store_true", help="check every one now (a few seconds)")
+    r = ss.add_parser("connect", help="connect a storage (asks a few questions)")
+    r.add_argument("what", nargs="?", help="an offered storage (see list) or a kind: " + ", ".join(KINDS))
+    r.add_argument("--name", help="name it will have (default: the offer's name)")
+    r = ss.add_parser("disconnect", help="forget a connected storage on this machine")
+    r.add_argument("name")
+    r = ss.add_parser("grant-start", help="connect a cloud by approving at the cloud itself: step 1, get its page")
+    r.add_argument("key")
+    r.add_argument("--again", action="store_true", help="drop a request that is waiting and make a new one")
+    r = ss.add_parser("grant-finish", help="step 2, after pressing Grant at the cloud")
+    r.add_argument("key")
+    s = sub.add_parser("transfer", help="copy between two places as a batch job; never deletes, and replaces "
+                                        "nothing unless --replace-changed is given")
+    s.add_argument("src", help="NAME:folder or /full/path")
+    s.add_argument("dst", help="NAME:folder or /full/path")
+    s.add_argument("--dry-run", action="store_true", help="only say what would be copied")
+    s.add_argument("--replace-changed", action="store_true",
+                   help="replace files that exist at the destination with different content")
+    s.add_argument("--hours", type=float, help="time limit of the job (default 4)")
+    sub.add_parser("storage-check")
+    s = sub.add_parser("storage-shell")
+    s.add_argument("argv", nargs=argparse.REMAINDER)
     sub.add_parser("reference", help="reference data kept on this machine, and where")
+    s = sub.add_parser("notebooks", help="the example notebooks, and whether you have a copy")
+    s.add_argument("--to", help=f"where your copies are (default {DEFAULT_NOTEBOOK_COPIES})")
+    s = sub.add_parser("notebook", help="get your own copy of an example notebook")
+    ns = s.add_subparsers(dest="notebook_cmd", required=True)
+    n = ns.add_parser("get", help="copy it to TO/ID unless that folder exists; never replaces anything")
+    n.add_argument("notebook_id", metavar="ID")
+    n.add_argument("--to", help=f"folder for your copies (default {DEFAULT_NOTEBOOK_COPIES})")
+    n.add_argument("--root", help="the folder Jupyter shows; the result says what to open relative to it")
+    n.add_argument("--shell", action="store_true", help="print shell assignments nb_*=... for a job script")
     s = sub.add_parser("storage-measure")
     s.add_argument("path")
     s = sub.add_parser("usage", help="your usage over the last days")
     s.add_argument("--days", type=int, default=30)
     sub.add_parser("rules", help="the rules of this cluster for agents")
     s = sub.add_parser("agent", help="open your AI agent session on this machine, starting one if needed")
-    s.add_argument("--tool", choices=[*AGENT_TOOLS, "free"], help="which tool to start (asked if not given)")
+    s.add_argument("--tool", choices=[k for k, v in agent_tools().items() if not v.get("coming")],
+                   help="which tool to start (asked if not given)")
     s.add_argument("--dir", dest="workdir", help="folder the agent works in (default: your home folder)")
     s.add_argument("--status", action="store_true", help="show my session and when it ends")
     s.add_argument("--renew", action="store_true", help="move the end of my session to the full period from now")
@@ -1316,6 +2760,7 @@ def main():
     s = sub.add_parser("agents", help="all agent sessions on this machine, and recent use per user")
     s.add_argument("--days", type=int, default=30)
     sub.add_parser("agent-run")
+    sub.add_parser("agent-panel")
     s = sub.add_parser("agent-shell")
     s.add_argument("argv", nargs=argparse.REMAINDER)
     sub.add_parser("mcp", help="serve these functions to an agent over the Model Context Protocol")
@@ -1338,7 +2783,15 @@ def main():
     r.add_argument("name")
     s = sub.add_parser("remote-mcp")
     s.add_argument("name")
-    s = sub.add_parser("setup", help="connect hibu to your agent programs (Claude Code, Codex, Qwen Code)")
+    s = sub.add_parser("report", help="make a PDF and a single-file HTML report from a notebook")
+    s.add_argument("notebook", help="a notebook (.ipynb) or an R Markdown or Quarto document (.Rmd, .qmd)")
+    s.add_argument("--pdf", action="store_true", help="only the PDF")
+    s.add_argument("--html", action="store_true", help="only the HTML file")
+    s.add_argument("--both", action="store_true", help="both (the default)")
+    s.add_argument("--hide-code", action="store_true", help="leave the code out; show text, figures and tables")
+    s.add_argument("--run", action="store_true", help="run the notebook first (as a job), on a copy")
+    s.add_argument("--here", action="store_true", help=argparse.SUPPRESS)
+    s = sub.add_parser("setup", help="connect hibu to your agent programs (Claude Code, Codex, Qwen Code, OpenCode)")
     s.add_argument("agent", nargs="?", default="all", choices=["all", *AGENTS])
 
     a = ap.parse_args()
@@ -1360,8 +2813,31 @@ def main():
                       "remove": lambda: remote_remove(a.name)}[a.remote_cmd]()
             print(json.dumps(result, indent=1, ensure_ascii=False))
             return 0
+        if a.cmd == "storage-check":
+            storage_check()
+            return 0
+        if a.cmd == "storage-shell":
+            return storage_shell(a.argv)
+        if a.cmd == "storage" and a.storage_cmd:
+            result = {"list": lambda: storage_list(a.check),
+                      "connect": lambda: storage_connect(a.what, a.name),
+                      "disconnect": lambda: storage_disconnect(a.name),
+                      "grant-start": lambda: storage_grant_start(a.key, a.again),
+                      "grant-finish": lambda: storage_grant_finish(a.key)}[a.storage_cmd]()
+            print(json.dumps(result, indent=1, ensure_ascii=False))
+            return 0
+        if a.cmd == "transfer":
+            result = transfer(a.src, a.dst, a.dry_run, a.replace_changed, a.hours)
+            print(json.dumps(result, indent=1, ensure_ascii=False))
+            return 0
         if a.cmd == "storage-measure":
             return storage_measure(a.path)
+        if a.cmd == "agent-panel":
+            try:
+                agent_panel()
+            except KeyboardInterrupt:
+                pass
+            return 0
         if a.cmd == "agent-run":
             return agent_run()
         if a.cmd == "agent-shell":
@@ -1377,6 +2853,33 @@ def main():
                 return agent_open(a.tool, a.workdir)
             print(json.dumps(result, indent=1, ensure_ascii=False))
             return 0
+        if a.cmd == "report":
+            formats = ("pdf",) if a.pdf and not a.html else ("html",) if a.html and not a.pdf else ("pdf", "html")
+            try:
+                result = report(a.notebook, formats, a.hide_code, a.run, a.here)
+            except OSError as e:
+                raise HibuError(f"The report could not be written: {e}")
+            if result.get("written"):
+                print("Report written:")
+                for path in result["written"]:
+                    print(f"  {path}")
+                for note in result.get("notes", []):
+                    print(note)
+            elif result.get("submitted"):
+                print(result["next"])
+                print("It will write: " + ", ".join(result["will_write"]))
+            else:
+                print(result.get("note", ""))
+            return 0
+        if a.cmd == "notebook":
+            r = notebook_get(a.notebook_id, a.to, a.root)
+            print(_notebook_message(r), file=sys.stderr)
+            if a.shell:
+                for k in ("state", "folder", "main", "rstudio", "kernel", "root", "lab_path", "folder_url"):
+                    print(f"nb_{k}={shlex.quote(r[k])}")
+            else:
+                print(json.dumps(r, indent=1, ensure_ascii=False))
+            return 0
         if a.cmd == "rules":
             print(rules_text())
             return 0
@@ -1388,7 +2891,7 @@ def main():
             "submit": lambda: submit(a.command, a.script, a.name, a.cpus, a.mem_gb, a.hours, a.workdir, a.partition),
             "status": lambda: status(a.job_id), "cancel": lambda: cancel(a.job_id),
             "queue": queue, "limits": limits, "usage": lambda: usage(a.days),
-            "storage": storage, "reference": reference,
+            "storage": storage, "reference": reference, "notebooks": lambda: notebooks(a.to),
             "agents": lambda: agent_sessions(a.days),
         }[a.cmd]()
         print(json.dumps(result, indent=1, ensure_ascii=False))

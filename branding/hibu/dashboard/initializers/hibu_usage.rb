@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-# Data for the "My account" card and the Usage page of the portal.
+# Data for the portal's own cards and pages (account, usage, storage, data, agent, help, notebooks) of the portal.
 #
 # Everything here runs inside the logged-in user's own web server process, as that user. It
 # reads Slurm with the normal command-line tools (squeue, sacct, sacctmgr), so it can show only
@@ -71,9 +71,72 @@ module HibuUsage
     hibu_json('storage').fetch('storage', [])
   end
 
+  # The user's connected storages and the ones this site offers ("hibu storage list"). Fast: the
+  # health check behind it runs in the background.
+  def connected_storage
+    hibu_json('storage', 'list')
+  end
+
+  # Forget one connected storage ("hibu storage disconnect NAME"). Returns a sentence to show and
+  # whether it worked.
+  def storage_disconnect(name)
+    return ['That is not a storage name.', false] unless name.to_s.match?(/\A[a-z][a-z0-9-]{0,30}\z/) ||
+                                                        name.to_s.match?(/\A[A-Za-z0-9_.+@ -]{1,64}\z/)
+
+    out = capture(HIBU, ['storage', 'disconnect', '--', name.to_s], 30)
+    return ["#{name} could not be removed. Try again, or use: hibu storage disconnect #{name}", false] unless out
+
+    revoke = (JSON.parse(out)['revoke'] rescue nil)
+    ["#{name} is no longer connected here. #{revoke}".strip, true]
+  end
+
+  # Connect a cloud by approval at the cloud itself: step "start" (get the cloud's page) or
+  # "finish" (after the person pressed Grant). Returns hibu's answer, or { 'error' => sentence }.
+  def storage_grant(step, key)
+    return { 'error' => 'That is not a storage name.' } unless key.to_s.match?(/\A[a-z][a-z0-9-]{0,30}\z/) &&
+                                                                 %w[start restart finish].include?(step.to_s)
+
+    command = step.to_s == 'restart' ? %w[grant-start --again] : ["grant-#{step}"]
+    stdin, stdout, stderr, wait = Open3.popen3(HIBU, 'storage', *command, key.to_s)
+    stdin.close
+    out = Thread.new { stdout.read rescue '' }
+    err = Thread.new { stderr.read rescue '' }
+    # Long enough for the slowest honest case: the cloud's answer, a look-up and a first listing.
+    unless wait.join(100)
+      Process.kill('KILL', wait.pid) rescue nil
+      return { 'error' => 'The cloud did not answer in time. Press the button again.' }
+    end
+    return JSON.parse(out.value.to_s) if wait.value.success?
+
+    { 'error' => err.value.to_s.sub(/\Ahibu: /, '').strip[0, 300] }
+  rescue StandardError
+    { 'error' => 'That did not work.' }
+  end
+
+  # Links to storage elsewhere, from the [link:NAME] sections of /etc/hibu/site.conf:
+  # [{ label:, url:, note: }]. Only https addresses are taken.
+  def storage_links
+    text = File.read('/etc/hibu/site.conf')
+    text.scan(/^\[link:[a-z0-9-]+\][ \t]*$(.*?)(?=^\[|\z)/m).filter_map do |(section)|
+      value = ->(key) { section[/^[ \t]*#{key}[ \t]*[=:][ \t]*(\S.*?)[ \t]*$/, 1] }
+      url = value.call('url').to_s
+      next unless url.match?(%r{\Ahttps://[^\s"'<>]+\z}) && value.call('label')
+
+      { label: value.call('label'), url: url, note: value.call('note').to_s }
+    end
+  rescue StandardError
+    []
+  end
+
   # Reference data on this machine ("hibu reference").
   def reference
     hibu_json('reference').fetch('reference', [])
+  end
+
+  # The example notebooks, which apps open each, and whether the user has a copy in the default
+  # folder ("hibu notebooks"). {} if hibu is not installed or did not answer.
+  def notebooks
+    hibu_json('notebooks')
   end
 
   # The two help contacts from /etc/hibu/site.conf: [help:portal] for this portal and
@@ -174,11 +237,14 @@ module HibuUsage
   end
 
   # The user's jobs right now: { running: n, pending: n }, or nil if Slurm did not answer.
+  # Interactive sessions are Slurm jobs too (named sys/dashboard/...). They are counted apart, as
+  # sessions, so "jobs" here means the other jobs: those submitted by hand, by hibu or by an agent.
   def queue
-    lines = run('squeue', '-h', '-u', username, '-o', '%T')
+    lines = run('squeue', '-h', '-u', username, '-o', '%T|%j')
     return nil unless lines
 
-    { running: lines.count('RUNNING'), pending: lines.count('PENDING') }
+    jobs = lines.map { |l| l.split('|', 2) }.reject { |_state, name| name.to_s.start_with?('sys/dashboard/', 'dev/dashboard/') }
+    { running: jobs.count { |state, _| state == 'RUNNING' }, pending: jobs.count { |state, _| state == 'PENDING' } }
   end
 
   # True if Slurm keeps job records at all.

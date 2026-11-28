@@ -1,6 +1,6 @@
 ---
 # Not an app with code: a button that leads to our AI agent page (branding/hibu, custom page "agent").
-name: AI Agent
+name: AI agent
 icon: fa://robot
 category: Interactive Apps
 subcategory: Agents

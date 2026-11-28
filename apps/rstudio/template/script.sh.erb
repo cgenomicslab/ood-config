@@ -2,11 +2,60 @@
 # The job itself: start RStudio Server from a container image.
 # Site-specific paths are marked SITE.
 
+<%-
+  require "shellwords"
+  r_software = context.r_software.to_s.strip
+-%>
 # SITE: container image (rocker/rstudio), and the data folders to make visible inside it
 IMAGE=/opt/containers/rocker-rstudio-4.sif
 DATA_BIND=/data
 
 WORKING_DIR="<%= session.staged_root %>"
+
+# Which R the sessions run. "image" is the image's own R. Any other choice is a shared conda
+# environment /opt/conda/envs/<name>, made visible inside the image at the same path; RStudio is
+# told to use its R (rserver --rsession-which-r). SITE: the names offered in form.yml.erb.
+R_SOFTWARE=<%= Shellwords.escape(r_software.empty? ? "image" : r_software) %>
+R_OPTS=()
+# A notebook written for a shared R is run with that R, whatever the form said: the image's own R
+# does not have its packages.
+if [[ "${NB_KERNEL:-}" == "flow-r" && "$R_SOFTWARE" == "image" ]]; then
+  echo "The notebook needs the shared R (flow); using it in place of the image's R."
+  R_SOFTWARE="flow-r"
+fi
+
+R_BINDS=()
+case "$R_SOFTWARE" in
+  image)
+    ;;
+  flow-r)
+    R_ENV="/opt/conda/envs/$R_SOFTWARE"
+    if [[ ! -x "$R_ENV/bin/R" ]]; then
+      echo "ERROR: the shared R environment $R_ENV is not installed."
+      exit 1
+    fi
+    R_BINDS=(--bind "$R_ENV")
+    R_OPTS=(--rsession-which-r "$R_ENV/bin/R")
+    export APPTAINERENV_HIBU_R="$R_ENV/bin/R"
+    ;;
+  *)
+    echo "ERROR: unknown choice of R."
+    exit 1
+    ;;
+esac
+
+# The example notebook's copy (template/before.sh.erb), if any. A copy outside the home folder
+# and /data is made visible too.
+export APPTAINERENV_HIBU_NB_FOLDER="${NB_FOLDER:-}"
+export APPTAINERENV_HIBU_NB_FILE="${NB_FILE:-}"
+export APPTAINERENV_HIBU_RPROFILE=""
+if [[ -n "${NB_FOLDER:-}" ]]; then
+  export APPTAINERENV_HIBU_RPROFILE="$WORKING_DIR/bin/notebook-Rprofile.R"
+  [[ "$NB_FOLDER" != "$HOME"/* && "$NB_FOLDER" != /data/* ]] && R_BINDS+=(--bind "$NB_FOLDER")
+fi
+
+# SITE: the example data and notebooks of this machine, which are outside the image.
+[[ -d /opt/hibu ]] && R_BINDS+=(--bind /opt/hibu)
 
 if [[ ! -r "$IMAGE" ]]; then
   echo "ERROR: the RStudio image is not installed ($IMAGE not found)."
@@ -31,11 +80,28 @@ EOL
 
 # Wrapper for each R session: packages the user installs go to a folder in their home that is
 # specific to this image's R version, so they do not mix with packages built for another R.
-cat > "$WORKING_DIR/rsession.sh" << 'EOL'
-#!/usr/bin/env bash
-R_VER="$(R --version | sed -n '1s/^R version \([0-9]*\.[0-9]*\).*/\1/p')"
-export R_LIBS_USER="${HOME}/R/rocker-rstudio/${R_VER}"
+# With a shared conda R (HIBU_R), its own folder, so that packages built for one R are never
+# loaded by the other. With an example notebook (HIBU_RPROFILE), an R profile that opens it.
+# The four values are written into the wrapper itself, so they do not depend on the server
+# passing its environment on to each session.
+{
+  echo '#!/usr/bin/env bash'
+  printf 'HIBU_R=%q\nHIBU_RPROFILE=%q\nexport HIBU_NB_FOLDER=%q HIBU_NB_FILE=%q\n' \
+    "${APPTAINERENV_HIBU_R:-}" "${APPTAINERENV_HIBU_RPROFILE:-}" \
+    "${APPTAINERENV_HIBU_NB_FOLDER:-}" "${APPTAINERENV_HIBU_NB_FILE:-}"
+} > "$WORKING_DIR/rsession.sh"
+cat >> "$WORKING_DIR/rsession.sh" << 'EOL'
+R_BIN="${HIBU_R:-R}"
+R_VER="$("$R_BIN" --version | sed -n '1s/^R version \([0-9]*\.[0-9]*\).*/\1/p')"
+if [[ -n "${HIBU_R:-}" ]]; then
+  export R_LIBS_USER="${HOME}/R/$(basename "$(dirname "$(dirname "$HIBU_R")")")/${R_VER}"
+else
+  export R_LIBS_USER="${HOME}/R/rocker-rstudio/${R_VER}"
+fi
 mkdir -p "$R_LIBS_USER"
+# Quarto (Render of a .qmd) uses the same R as the session.
+[[ -n "${HIBU_R:-}" ]] && export QUARTO_R="$(dirname "$HIBU_R")"
+[[ -n "${HIBU_RPROFILE:-}" && -r "$HIBU_RPROFILE" ]] && export R_PROFILE_USER="$HIBU_RPROFILE"
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
 exec /usr/lib/rstudio-server/bin/rsession "${@}"
 EOL
@@ -57,6 +123,7 @@ exec apptainer exec --cleanenv \
   --bind "$WORKING_DIR/database.conf:/etc/rstudio/database.conf" \
   --bind "$WORKING_DIR/logging.conf:/etc/rstudio/logging.conf" \
   --bind "$DATA_BIND" \
+  "${R_BINDS[@]}" \
   "$IMAGE" \
   /usr/lib/rstudio-server/bin/rserver \
     --www-address "${bind_addr}" \
@@ -67,4 +134,5 @@ exec apptainer exec --cleanenv \
     --auth-pam-helper-path "$WORKING_DIR/bin/auth" \
     --auth-encrypt-password 0 \
     --auth-timeout-minutes 0 \
-    --rsession-path "$WORKING_DIR/rsession.sh"
+    --rsession-path "$WORKING_DIR/rsession.sh" \
+    "${R_OPTS[@]}"

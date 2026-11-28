@@ -8,8 +8,8 @@ v2:
     host: "cglab-2"
   job:
     adapter: "slurm"
-    # No "cluster:" line here. It makes the portal call sbatch with --clusters, which only works
-    # when Slurm has an accounting database. Add it back if one is set up.
+    # No "cluster:" line here. It makes the portal call sbatch with --clusters, which is only
+    # needed with several clusters in one accounting database. Left out on purpose.
     bin: "/usr/bin"
     conf: "/etc/slurm/slurm.conf"
   batch_connect:

@@ -8,7 +8,7 @@
 -%>
 
 cd "${HOME}"
-echo "Starting JupyterLab (software: <%= environment %>) at $(date)"
+echo "Starting JupyterLab (software: "<%= Shellwords.escape(environment) %>") at $(date)"
 
 <%- case environment
     when "shared" -%>
@@ -27,8 +27,21 @@ if [[ ! -r "$IMAGE" ]]; then
   echo "ERROR: the container image is not installed ($IMAGE not found)."
   exit 1
 fi
+# SITE: the lab's kernels and the environments they run, made visible at the same paths inside the
+# image, which has its own /opt/conda but no /opt/conda/envs and no /usr/local/share/jupyter.
+KERNEL_BINDS=()
+for p in /usr/local/share/jupyter /opt/conda/envs/analyses /opt/conda/envs/flow-r; do
+  [[ -d "$p" ]] && KERNEL_BINDS+=(--bind "$p")
+done
+# A notebook copy outside the home folder (which Apptainer shows anyway) must be shown too.
+[[ "$JUPYTER_ROOT" != "$HOME" && "$JUPYTER_ROOT" != /data/* ]] && KERNEL_BINDS+=(--bind "$JUPYTER_ROOT")
 set -x
-exec apptainer exec --bind /data "$IMAGE" jupyter-lab --config="${CONFIG_FILE}"
+# "hibu report" from a terminal or a cell: the tool, its settings and Quarto are outside the image.
+for p in /usr/local/bin/hibu /etc/hibu /opt/hibu /opt/quarto-* ; do
+  [[ -e "$p" ]] && KERNEL_BINDS+=(--bind "$p")
+done
+[[ -e /opt/quarto ]] && KERNEL_BINDS+=(--bind "$(readlink -f /opt/quarto):/opt/quarto")
+exec apptainer exec --bind /data "${KERNEL_BINDS[@]}" "$IMAGE" jupyter-lab --config="${CONFIG_FILE}"
 <%- when "own" -%>
 ENV_PATH=<%= own_env %>
 ENV_PATH="${ENV_PATH/#\~/$HOME}"

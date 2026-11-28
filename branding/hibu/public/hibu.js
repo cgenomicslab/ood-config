@@ -1,4 +1,4 @@
-/* HIBU OnDemand: palette chooser, institute marks and credit line.
+/* HIBU OnDemand: palette chooser, institute marks, credit line and the AI agent form.
 
    Loaded in the page head, after palettes.js (which defines window.HIBU_PALETTES).
    1. Before the page is drawn, it applies the user's saved palette and light/dark choice,

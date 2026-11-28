@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set up AI agent sessions on cglab-2 (the AI Agent button of the portal, and "hibu agent").
+# Set up AI agent sessions on cglab-2 (the AI agent button of the portal, and "hibu agent").
 # Run as root:   sudo bash install-agents.sh
 # Run install-software.sh first: it installs hibu and the agent programs.
 # It can be run again, and must be after changing the [agents] section of limits.conf.
@@ -111,5 +111,5 @@ systemctl is-active hibu-agent-reaper.timer
 grep -E '^(CPUQuota|MemoryMax|RuntimeMaxSec)=' /etc/systemd/system/hibu-agent@.service
 echo "Sessions now: $(find /run/hibu-agent -maxdepth 1 -name '*.json' 2>/dev/null | wc -l)"
 echo
-echo "Agent sessions are set up. People who are logged in to the portal need Help > Restart Web Server"
-echo "once before the AI Agent button opens a terminal."
+echo "Agent sessions are set up. People who are logged in to the portal need Help, Restart Web Server"
+echo "once before the AI agent button opens a terminal."

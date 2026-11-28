@@ -1,10 +1,56 @@
-<%# The Data page (custom page "data"): where to keep what, and the reference data that is
-    already on this machine. Both lists come from /etc/hibu (site.conf, reference.tsv). %>
+<%# The Data page (custom page "data"): where to keep what on this machine, the user's connected
+    storages elsewhere (cloud drives, network shares, other servers), and the reference data that
+    is already here. The lists come from /etc/hibu (site.conf, reference.tsv) and from the user's
+    own rclone config, through "hibu storage" and "hibu storage list".
+    A cloud listed under [grant:*] in site.conf is connected by approval at the cloud itself; other
+    storage elsewhere is only linked to ([link:*]). No password is typed into the portal; for a
+    connected cloud it keeps the key the cloud issued, in the user's own rclone file.
+    Connections made through the portal can be removed with a link back to this page carrying a
+    one-time code, as on the AI agent page; ones a user made with rclone are only listed. %>
 <%-
+  removed = nil
+  if params[:do] == 'disconnect' && params[:name].present? && session[:hibu_data_code].present? &&
+     ActiveSupport::SecurityUtils.secure_compare(params[:code].to_s, session[:hibu_data_code].to_s)
+    removed = HibuUsage.storage_disconnect(params[:name])
+  end
+  granted = nil
+  stale   = false
+  if %w[grant-start grant-restart grant-finish].include?(params[:do].to_s) && params[:name].present?
+    if session[:hibu_data_code].present? &&
+       ActiveSupport::SecurityUtils.secure_compare(params[:code].to_s, session[:hibu_data_code].to_s)
+      granted = HibuUsage.storage_grant(params[:do].to_s.sub('grant-', ''), params[:name])
+    else
+      stale = true                  # a button from an older view of this page (another tab, a reload)
+    end
+  end
+  session[:hibu_data_code] = SecureRandom.hex(16)
+  code      = session[:hibu_data_code]
   places    = HibuUsage.storage
   reference = HibuUsage.reference
+  linked    = HibuUsage.connected_storage
+  connected = linked.fetch('connected', [])
+  links     = HibuUsage.storage_links
+  grants    = linked.fetch('grants', [])
+  remote_on = defined?(::Configuration) && ::Configuration.respond_to?(:remote_files_enabled?) &&
+              ::Configuration.remote_files_enabled?
 -%>
-<h1 class="h3 mb-2">Data</h1>
+<h1 class="h3 mb-2">Data and storage</h1>
+<p class="text-muted">Where your data are: the storage of this machine, links to the storage you have elsewhere,
+  and reference data you can use in place.</p>
+
+<%- if stale -%>
+  <div class="alert alert-info">That button came from an older view of this page. Please press it again here.</div>
+<%- end -%>
+<%- if granted && granted['error'] -%>
+  <div class="alert alert-warning"><%= granted['error'] %></div>
+<%- elsif granted && granted['connected'] == false -%>
+  <div class="alert alert-info"><%= granted['note'] %></div>
+<%- elsif granted && granted['connected'] -%>
+  <div class="alert alert-success"><%= granted['note'] %> Use <em>Help, Restart Web Server</em> once to see it in the Files menu.</div>
+<%- end -%>
+<%- if removed -%>
+  <div class="alert <%= removed[1] ? 'alert-success' : 'alert-warning' %>"><%= removed[0] %></div>
+<%- end -%>
 
 <div class="card mb-4 hibu-card">
   <div class="card-header">Where to keep what</div>
@@ -25,6 +71,109 @@
     </table>
   </div>
 </div>
+
+<%- grants.each do |g| -%>
+<div class="card mb-4 hibu-card">
+  <div class="card-header"><%= g['label'] %></div>
+  <div class="card-body">
+    <%- if g['connected'] -%>
+      <p class="mb-2"><span class="text-success">Connected<%= " as #{g['as']}" if g['as'].present? %>.</span>
+        It opens in Files like a folder: copy and move files between it and your folders here.
+        If that is not your own account there, remove it below and connect again.</p>
+      <%- if remote_on -%>
+        <%= link_to 'Open in Files', OodAppkit.files.url(fs: g['key'], path: '/').to_s, class: 'btn btn-primary btn-sm' %>
+      <%- end -%>
+    <%- elsif g['approved'] -%>
+      <p class="mb-2">Approved at the cloud. One more step to finish connecting.</p>
+      <%= link_to 'Finish connecting', custom_pages_path(page_code: 'data', do: 'grant-finish', name: g['key'], code: code),
+                  class: 'btn btn-primary btn-sm' %>
+    <%- elsif g['waiting'] && g['open'] -%>
+      <ol class="mb-2">
+        <li><%= link_to "Open #{g['label']} and press Grant access", g['open'], target: '_blank', rel: 'noopener' %>
+          (a new tab; you log in there as you always do).</li>
+        <li>Come back to this page and press the button below.</li>
+      </ol>
+      <%= link_to 'I have granted access', custom_pages_path(page_code: 'data', do: 'grant-finish', name: g['key'], code: code),
+                  class: 'btn btn-primary btn-sm' %>
+      <%= link_to 'Start again', custom_pages_path(page_code: 'data', do: 'grant-restart', name: g['key'], code: code),
+                  class: 'btn btn-outline-secondary btn-sm' %>
+    <%- else -%>
+      <p class="mb-2">Connect it to see your cloud files next to your folders here, and to copy between them.
+        You log in at <%= g['label'] %> itself and approve there; no password is typed into this portal, and you can
+        withdraw the approval at the cloud at any time (Security, Devices &amp; sessions).</p>
+      <%= link_to "Connect #{g['label']}", custom_pages_path(page_code: 'data', do: 'grant-start', name: g['key'], code: code),
+                  class: 'btn btn-primary btn-sm' %>
+    <%- end -%>
+  </div>
+</div>
+<%- end -%>
+
+<div class="card mb-4 hibu-card">
+  <div class="card-header">Storage elsewhere</div>
+  <div class="card-body">
+    <%- if links.empty? -%>
+      <p class="text-muted mb-0">No other storage is listed for this machine.</p>
+    <%- else -%>
+      <div class="d-flex flex-wrap gap-2">
+        <%- links.each do |l| -%>
+          <%= link_to l[:label], l[:url], class: 'btn btn-outline-primary btn-sm', target: '_blank', rel: 'noopener', title: l[:note] %>
+        <%- end -%>
+      </div>
+      <p class="small text-muted mt-2 mb-0">Each opens that service's own page in a new tab, where you log in as
+        usual. The portal does not ask for or keep your password for any of them. To move a file between one of
+        them and the cluster, download it there and upload it in <em>Files</em>, or the other way round.</p>
+    <%- end -%>
+  </div>
+</div>
+
+<%- unless connected.empty? -%>
+<div class="card mb-4 hibu-card">
+  <div class="card-header">Connected storage</div>
+    <div class="table-responsive">
+      <table class="table table-sm mb-0">
+        <thead><tr><th>Name</th><th>What</th><th>State</th><th></th></tr></thead>
+        <tbody>
+          <%- connected.each do |r| -%>
+            <tr>
+              <td>
+                <%- if remote_on && r['openable'] -%>
+                  <%= link_to r['name'], OodAppkit.files.url(path: r['start'] || '/', fs: r['name']).to_s %>
+                <%- else -%>
+                  <%= r['name'] %>
+                <%- end -%>
+              </td>
+              <td><%= r['label'] %></td>
+              <td>
+                <%- if r['ok'] == true -%>
+                  <span class="text-success">connected</span>
+                <%- elsif r['ok'] == false -%>
+                  <span class="text-warning-emphasis"><%= r['status'] %></span>
+                <%- else -%>
+                  <span class="text-muted">not checked yet</span>
+                <%- end -%>
+                <%- if r['checked'] -%><span class="small text-muted">· <%= r['checked'] %></span><%- end -%>
+              </td>
+              <td class="text-end">
+                <%- if r['hibu_offer'].present? -%>
+                  <%= link_to 'Remove', custom_pages_path(page_code: 'data', do: 'disconnect', name: r['name'], code: code),
+                              class: 'btn btn-outline-danger btn-sm',
+                              data: { turbo_confirm: "Forget #{r['name']} on this portal? Nothing is deleted there.",
+                                      confirm: "Forget #{r['name']} on this portal? Nothing is deleted there." } %>
+                <%- else -%>
+                  <span class="small text-muted" title="Set up outside the portal; remove it with rclone.">yours</span>
+                <%- end -%>
+              </td>
+            </tr>
+          <%- end -%>
+        </tbody>
+      </table>
+    </div>
+  <div class="card-footer small text-muted">
+    These open in Files like folders. Ones marked <em>yours</em> were set up by you with rclone
+    (in your home folder, .config/rclone/rclone.conf) and are removed with rclone.
+  </div>
+</div>
+<%- end -%>
 
 <div class="card mb-4 hibu-card">
   <div class="card-header">Reference data on this machine</div>

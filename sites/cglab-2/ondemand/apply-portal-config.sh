@@ -12,9 +12,9 @@
 #      Files listed in RETIRED_FILES are renamed so the portal ignores them.
 #   3. enables Apache's SSL module and disables Ubuntu's default placeholder site
 #   4. enables app development for the users listed in DEV_USERS (a symlink per user),
-#      and copies the branding (name, palettes, marks, landing page, login theme) and our apps
-#      into the portal's own folders, owned by root. A folder that differs is first moved to
-#      /var/backups/ood-config/<date-time>/.
+#      and copies the branding (name, palettes, marks, landing page, login theme), our apps and the
+#      example notebooks (to /opt/hibu/notebooks) into folders owned by root. A folder that
+#      differs is first moved to /var/backups/ood-config/<date-time>/.
 #   5. regenerates the Apache and login-service configuration from ood_portal.yml
 #   6. restarts the login service and Apache, and stops the per-user web servers so they reload
 #   7. prints service state and tests the portal and login endpoints
@@ -32,10 +32,10 @@ REPO="$(cd "$HERE/../../.." && pwd)"
 # The identity (name, palettes, marks, landing page) this site shows: a folder under branding/.
 BRANDING="$REPO/branding/hibu"
 # Apps from apps/ in this repo that every user gets.
-SYSTEM_APPS="jupyter rstudio desktop vscode agent flow-report singlecell-report species-compare"
-# Apps this script installed in the past and that are no longer offered. Each one found is moved
-# to the backups folder.
-RETIRED_APPS=""
+SYSTEM_APPS="jupyter rstudio desktop vscode agent"
+# The example notebooks (notebooks/ in this repo, with catalogue.tsv), read by the apps' forms,
+# the Notebooks page and "hibu notebook get", which copies one to the user's own folder.
+NOTEBOOKS="$REPO/notebooks"
 
 # Files copied as they are: <path under this folder>  ->  /etc/ood/config/<same path>
 PLAIN_FILES="
@@ -178,19 +178,16 @@ stage_tree "$BRANDING/dashboard/initializers" /etc/ood/config/apps/dashboard/ini
 stage_tree "$BRANDING/login-theme" /usr/share/ondemand-dex/web/themes/hibu
 # Announcements shown on the landing page (see the README.txt in that folder).
 stage_tree "$HERE/announcements.d" /etc/ood/config/announcements.d
+# The example notebooks. Users never open these: each gets a copy of their own.
+[ -r "$NOTEBOOKS/catalogue.tsv" ] || { echo "Cannot read $NOTEBOOKS/catalogue.tsv"; exit 1; }
+install -d -o root -g root -m 755 /opt/hibu
+stage_tree "$NOTEBOOKS" /opt/hibu/notebooks
 # Our apps, for every user.
 for app in $SYSTEM_APPS; do
     [ -r "$REPO/apps/$app/manifest.yml" ] || { echo "Cannot read $REPO/apps/$app"; exit 1; }
     stage_tree "$REPO/apps/$app" "/var/www/ood/apps/sys/$app"
 done
 place_trees
-for app in $RETIRED_APPS; do
-    if [ -e "/var/www/ood/apps/sys/$app" ]; then
-        mkdir -p "$BACKUPS/var/www/ood/apps/sys"
-        mv "/var/www/ood/apps/sys/$app" "$BACKUPS/var/www/ood/apps/sys/$app"
-        echo "/var/www/ood/apps/sys/$app: retired (moved to $BACKUPS)"
-    fi
-done
 
 # The dashboard settings file goes in last, because it names the blocks and apps installed above.
 # It must be a real file owned by root: the portal ignores settings files not owned by root.

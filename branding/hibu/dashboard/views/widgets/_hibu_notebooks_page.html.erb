@@ -1,0 +1,73 @@
+<%# The example notebooks page (custom page "notebooks"): one small card per notebook, with a
+    picture of what it produces and buttons that open the app's form with the notebook already
+    chosen (the app's form.js reads ?notebook=). The list comes from "hibu notebooks" (the catalogue
+    in /opt/hibu/notebooks); the pictures are branding/hibu/public/notebooks/<id>.png. %>
+<%-
+  data      = HibuUsage.notebooks
+  notebooks = data.fetch('notebooks', [])
+  copies_in = data['copies_in'].to_s
+  apps = {
+    'jupyter' => ['Jupyter', 'fas fa-book'],
+    'vscode'  => ['VS Code', 'fas fa-code'],
+    'rstudio' => ['RStudio', 'fas fa-registered']
+  }
+  form_url = lambda do |app, id|
+    "/pun/sys/dashboard/batch_connect/sys/#{app}/session_contexts/new?notebook=#{ERB::Util.url_encode(id)}"
+  end
+  picture = lambda do |id|
+    safe = id.to_s[/\A[a-z0-9][a-z0-9-]*\z/]
+    safe && File.exist?("/var/www/ood/public/hibu/notebooks/#{safe}.png") ? "/public/hibu/notebooks/#{safe}.png" : nil
+  end
+-%>
+<div class="d-flex flex-wrap justify-content-between align-items-baseline mb-3">
+  <h1 class="h3 mb-0">Example notebooks</h1>
+  <span class="text-muted small">Worked examples on data already here. Open one, press Launch, and it is yours to change.</span>
+</div>
+
+<%- if notebooks.empty? -%>
+  <div class="card mb-4 hibu-card"><div class="card-body"><p class="text-muted mb-0"><%= data['note'] || 'The list of notebooks could not be read.' %></p></div></div>
+<%- else -%>
+  <div class="row g-3 mb-3">
+    <%- notebooks.each do |n| -%>
+      <div class="col-md-6 col-xl-4">
+        <div class="card h-100 hibu-card hibu-notebook">
+          <%- if (src = picture.call(n['id'])) -%>
+            <img class="card-img-top hibu-notebook-picture" src="<%= src %>" alt="A figure from this notebook">
+          <%- end -%>
+          <div class="card-body">
+            <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
+              <strong><%= n['title'] %></strong>
+              <span class="badge text-bg-secondary"><%= n['language'] %></span>
+            </div>
+            <p class="small text-muted mb-0"><%= n['description'] %></p>
+          </div>
+          <div class="card-footer">
+            <%- if n['available'] -%>
+              <div class="d-flex flex-wrap gap-2 align-items-center">
+                <span class="small text-muted">Open in</span>
+                <%- Array(n['apps']).each do |app| -%>
+                  <%- label, icon = apps[app] -%>
+                  <%- next unless label -%>
+                  <a class="btn btn-outline-primary btn-sm" href="<%= form_url.call(app, n['id']) %>"><i class="<%= icon %>"></i> <%= label %></a>
+                <%- end -%>
+              </div>
+              <%- if n['have_copy'] -%>
+                <div class="small mt-2"><%= link_to('Your copy', OodAppkit.files.url(path: n['copy']).to_s) %> opens as you left it.</div>
+              <%- end -%>
+            <%- else -%>
+              <span class="small text-muted">Listed but not installed on this machine.</span>
+            <%- end -%>
+          </div>
+        </div>
+      </div>
+    <%- end -%>
+  </div>
+<%- end -%>
+
+<details class="small text-muted mb-4">
+  <summary>How copies work</summary>
+  <p class="mt-2 mb-0">The first time you open a notebook it is copied into a folder of your own
+    (<code><%= copies_in.empty? ? '~/notebooks' : copies_in %></code>, one folder per notebook; the form lets you choose another place).
+    Your copy is yours: change it as you like, it is never replaced. To start again from the original, delete or
+    rename that folder and open the notebook again.</p>
+</details>

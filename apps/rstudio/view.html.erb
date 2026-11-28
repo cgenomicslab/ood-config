@@ -1,3 +1,8 @@
+<%-
+  # Set by the job (template/before.sh.erb); missing for sessions started before notebooks existed.
+  folder = nb_folder_url.to_s.match?(%r{\A/[A-Za-z0-9._~%/-]*\z}) ? nb_folder_url.to_s : nil
+  shown  = folder && ERB::Util.html_escape(CGI.unescape(folder))
+-%>
 <script type="text/javascript">
 (function () {
   // RStudio's login form checks a token sent both as a cookie and as a form field.
@@ -19,3 +24,8 @@
     <i class="fa fa-registered"></i> Connect to RStudio
   </button>
 </form>
+<%- if folder && nb_state.to_s == "existing" -%>
+<p class="small mt-2 mb-0">Opens <a href="/pun/sys/dashboard/files/fs<%= folder %>" target="_blank">your copy</a> in <code><%= shown %></code>, as you left it: it was not replaced by the original.</p>
+<%- elsif folder && nb_state.to_s == "new" -%>
+<p class="small mt-2 mb-0">The example notebook was copied to <a href="/pun/sys/dashboard/files/fs<%= folder %>" target="_blank"><code><%= shown %></code></a>. This copy is yours.</p>
+<%- end -%>

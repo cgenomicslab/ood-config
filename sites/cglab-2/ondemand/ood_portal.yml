@@ -42,7 +42,7 @@ dex:
     extra:
       loginTitle: "Log in"
       loginAlertType: "light"
-      loginAlertMessage: "Jupyter, RStudio and a Linux desktop on the cluster, from your browser. Use your lab username and password."
+      loginAlertMessage: "Jupyter, RStudio, VS Code and a Linux desktop on the cluster, from your browser. Use your lab user name and password."
       loginButtonText: "Log in"
   connectors:
     - type: ldap

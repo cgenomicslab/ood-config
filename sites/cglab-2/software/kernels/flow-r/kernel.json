@@ -1,0 +1,13 @@
+{
+ "argv": [
+  "/opt/conda/envs/flow-r/bin/R",
+  "--no-echo",
+  "--no-restore",
+  "-e",
+  "IRkernel::main()",
+  "--args",
+  "{connection_file}"
+ ],
+ "display_name": "R (flow)",
+ "language": "R"
+}

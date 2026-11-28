@@ -44,6 +44,19 @@ dashboard_layout:
             - hibu_storage
             - hibu_help
 
+# ---- Files ------------------------------------------------------------------------------------
+# Connected storage (cloud drives, network shares, other servers) in the Files app, through rclone.
+# Each person's own connections are in their ~/.config/rclone/rclone.conf, made by connecting on the Data and storage page, or with rclone. The portal reads the list when the user's web server starts.
+remote_files_enabled: true
+# Not checked at start: a server that is down would slow every start and then be missing until the
+# next restart. The Data page shows which ones answer.
+remote_files_validation: false
+
+# ---- Forms ---------------------------------------------------------------------------------------
+# Lets a form change one field when another is chosen (the data-set-* and data-hide-* lines in
+# the apps' form.yml.erb). Without it, choosing an R notebook would not choose the R that runs it.
+bc_dynamic_js: true
+
 # ---- Top bar ---------------------------------------------------------------------------------
 # Five menus in place of the portal's default dozen entries. Everything the default bar offered
 # is still here: its "Clusters" and "Interactive Apps" menus are folded into Apps and Jobs, and
@@ -59,11 +72,11 @@ nav_bar:
       - "sys/agent"
       - apps: "sys/shell"
         title: "Terminal"
-      # Example analyses: a form, a job, a report.
+      # Example notebooks: a page listing them, each opening in Jupyter, VS Code or RStudio.
       - group: "Analyses"
-      - "sys/flow-report"
-      - "sys/singlecell-report"
-      - "sys/species-compare"
+      - page: "notebooks"
+        title: "Example notebooks"
+        icon: "fas://book-open"
       - group: "Everything"
       - "all_apps"
   - title: "Files"
@@ -119,7 +132,7 @@ help_bar:
   - "log_out"
 
 # ---- Extra pages -----------------------------------------------------------------------------
-# Reached at /pun/sys/dashboard/custom/<name>; linked from the top bar and the account card.
+# Reached at /pun/sys/dashboard/custom/<name>; linked from the top bar and the landing page cards.
 custom_pages:
   help:
     rows:
@@ -145,6 +158,12 @@ custom_pages:
           - width: 12
             widgets:
               - hibu_usage
+  notebooks:
+    rows:
+      - columns:
+          - width: 12
+            widgets:
+              - hibu_notebooks_page
 
 # ---- Look --------------------------------------------------------------------------------------
 # Our stylesheets and scripts, served from /public/hibu/ (the public/ folder next to this one).

@@ -226,16 +226,10 @@ h2:has(+ .row .app-launcher-container) small { text-transform: none; letter-spac
 .recently-used-apps-header .app-launcher-container .app-launcher p.app-title { margin: 0; font-size: 0.9rem; font-weight: 500; line-height: 1.3; white-space: nowrap; }
 
 /* Section headings on the landing page ("Active interactive sessions ..."). */
-.active-sessions-header h3 { font-size: 1.1rem; font-weight: 600; margin: 0 0 0.6rem; }
-.active-sessions-header h3 small { font-size: 0.875rem; font-weight: 400; }
 .session-panel .card-header h5, .session-panel .card-heading h5 { font-size: 1rem; margin: 0; }
 
 .hibu-card > .card-header { font-weight: 600; }
 .hibu-card > .card-footer { background: var(--h-sunk); border-top: 1px solid var(--h-border); }
-
-.hibu-facts { display: grid; grid-template-columns: max-content 1fr; gap: 0.4rem 1.25rem; }
-.hibu-facts dt { font-weight: 400; color: var(--h-muted); }
-.hibu-facts dd { margin: 0; overflow-wrap: anywhere; }
 
 .hibu-figures { display: flex; flex-wrap: wrap; gap: 0.75rem 2.25rem; }
 .hibu-figure { display: block; font-size: 1.6rem; font-weight: 700; line-height: 1.1; color: var(--h-text); }
@@ -354,3 +348,11 @@ progress.hibu-session-time::-moz-progress-bar { background: var(--h-accent); }
 .hibu-side .hibu-share { font-size: 0.8rem; }
 .hibu-side p { margin-bottom: 0.35rem; }
 .hibu-side-note { margin: 0 0.2rem 1rem; }
+
+/* ---- Example notebooks page: small cards with a picture ------------------------------------------ */
+.hibu-notebook-picture { height: 9.5rem; object-fit: contain; background: #fff; border-bottom: 1px solid var(--h-border); padding: 0.25rem; }
+.hibu-notebook > .card-body { padding: 0.75rem 0.9rem; }
+.hibu-notebook > .card-footer { padding: 0.55rem 0.9rem; }
+
+/* ---- The top bar stays in view while the page scrolls ------------------------------------------- */
+body > header { position: sticky; top: 0; z-index: 1030; }

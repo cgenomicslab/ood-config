@@ -12,6 +12,7 @@ what we add on top of it.
 |---|---|
 | `apps/` | our interactive apps: `jupyter`, `rstudio`, `vscode`, `desktop`, and the `agent` button |
 | `tools/` | `hibu`: the cluster from a terminal or from an AI agent (submit a job, follow it, read its output), and AI agent sessions; `hibu-agentctl` and `hibu-shell-wrapper` are the root and portal sides of those sessions |
+| `notebooks/` | example analysis notebooks people open in Jupyter, VS Code or RStudio, and their list |
 | `branding/hibu/` | the HIBU OnDemand identity: colour palettes, the palette menu, landing page, usage page, login page, institute marks |
 | `sites/<machine>/` | everything specific to one machine: Slurm config, portal config, install scripts |
 
@@ -54,23 +55,52 @@ Everything except the last needs `apply-portal-config.sh`. The portal does not r
 scripts copy the branding, the apps and `hibu` into folders owned by root. The repository is on a network share
 that other people can write to, and whatever the portal reads runs as the person who is logged in.
 
-## Example analyses
+## Example notebooks
 
-Three small apps show the pattern "a form, a job, a report" for people who will not use a terminal:
-`apps/flow-report` (flow cytometry gating, in R with flowCore, following the lab's `flow` notebooks),
-`apps/singlecell-report` (a standard Scanpy run on one dataset) and `apps/species-compare` (cell types of two
-species compared through one-to-one orthologues, after the lab's scCrossEvo method). Pressing Launch without
-changing anything runs an example. Each writes a PDF report and tables into a results folder the user chooses
-(default `~/ondemand-results`), and the finished job's card links to them. They are illustrations, not supported
-pipelines. Their software is in two shared conda environments, `/opt/conda/envs/flow-r` and
-`/opt/conda/envs/analyses` (package lists in `sites/cglab-2/software/analyses/`), called by full path from the job.
+After changing anything here, run `install-software.sh` (the kernels, the example data and `hibu`) and `apply-portal-config.sh`
+(the notebooks and the forms).
+
+`notebooks/` holds worked examples that people open in Jupyter, VS Code or, for R, RStudio: flow
+cytometry gating (R, flowCore), a first single-cell run (Python, Scanpy) and cell types of two
+species compared through one-to-one orthologues. `notebooks/catalogue.tsv` lists them.
+`apply-portal-config.sh` copies the folder to `/opt/hibu/notebooks`, owned by root. The portal's
+*Notebooks* page (Apps menu) shows each one with buttons that open the Jupyter, VS Code or RStudio
+form with that notebook and its software already chosen. The forms have the same choice under
+*Example notebook*.
+
+On launch the job copies the notebook's folder to `~/notebooks/<name>/`, or wherever the form says,
+and opens it. This happens the first time only. If the folder is already there it is opened as it
+is and never replaced, and the session's card and log say so. To start again from the original,
+delete or rename the folder. The copying is done by `hibu notebook get NAME --to FOLDER` (and
+`hibu notebooks` lists them), so it works the same from a terminal.
+
+The notebooks run in the two shared environments, `/opt/conda/envs/analyses` and
+`/opt/conda/envs/flow-r`. `install-software.sh` makes them Jupyter kernels, *Python (analyses)* and
+*R (flow)*, in `/usr/local/share/jupyter/kernels`, where every JupyterLab on the machine finds them
+(the container one is given the folder). VS Code needs its Jupyter extension, which the session
+installs for the user the first time they open a notebook there. In RStudio, *R: R (flow)* runs
+the sessions with the shared R instead of the image's own.
+
+The three example apps that came before (`flow-report`, `singlecell-report`, `species-compare`)
+are no longer installed; `apply-portal-config.sh` moves them to its backups folder.
+
+## Reports
+
+`hibu report NOTEBOOK` turns a notebook (`.ipynb`, or `.qmd`/`.Rmd`) into a PDF and one self-contained HTML
+file, written to `results/report/` next to it. For a notebook it uses what is stored in the saved file and runs
+nothing, so it takes seconds; `--run` runs it first, as a job, on a copy (not from inside the Jupyter container,
+which cannot reach the queue). R Markdown and Quarto documents hold no results, so they are always run, with the
+R named under `[report]` in `site.conf`. Quarto always works on a copy, so no file of the user's is replaced. `--hide-code` leaves the code out.
+It is made with Quarto, which `install-software.sh` unpacks under `/opt/quarto-<version>` and which needs no
+LaTeX; the style (A4, fonts, tables scaled to the page) is `tools/report/`, installed to `/opt/hibu/report`.
+Sharing a report or a whole analysis is left to the institute's cloud drive, which already does it.
 
 ## The test model
 
 `sites/cglab-2/software/install-test-model.sh` puts a small open model on the machine's CPU (llama.cpp server,
 localhost only, capped at 4 cores and 7 GB), so that an agent can be tried without any account. The `[model]`
-section of `site.conf` offers it on the AI agent page as *Free test model* (OpenCode pointed at it for that session
-only). It is slow and for trying things out. The same section is the slot for a real model later: change the
+section of `site.conf` can offer it on the AI agent page as *Free test model* (OpenCode pointed at it for that
+session only). Without a graphics card it is too slow to be of use, so it is switched off (`enabled = no`). The same section is the slot for a real model later: change the
 endpoint and the model's name.
 
 ## Top bar
@@ -95,6 +125,40 @@ Things the portal and `hibu` know about a machine are in `sites/<machine>/agents
   shell: `conda activate bio`. In a job script: `source /opt/conda/etc/profile.d/conda.sh && conda activate bio`.
 - **Announcements**: `sites/<machine>/ondemand/announcements.d/`, see the README.txt there. Needs
   `apply-portal-config.sh`.
+
+## Connected storage
+
+The portal's file browser can show storage that lives elsewhere, through `rclone`, and copy between any two
+places (`remote_files_enabled` in `hibu.yml`). What a person has connected is in their own
+`~/.config/rclone/rclone.conf`. So that nobody has to type `rclone` commands, the *Data and storage* page has
+"Connect ..." buttons for the storages a site offers (`[connect:*]` in `site.conf`: the institute cloud, a network
+share, another server). A button opens the portal's terminal, which asks for a user name and
+a password, tests the connection and only then saves it; the same is `hibu storage connect`, with
+`hibu storage list` and `hibu storage disconnect NAME`. Passwords never go on a command line or in an address;
+they end up in the user's rclone file, mode 600, scrambled but not encrypted, which is how rclone works: root on
+the machine, and backups of the homes, can read them. Removing a connection here does not cancel the password at
+the service; that is done there. A new
+connection shows in the file browser's menu after *Help, Restart Web Server*. Storage meant for everyone (an NFS
+export) is not connected per person: the administrator mounts it and lists it under `[storage:*]`.
+
+Copies made in the file browser pass through the portal machine and stop when the user's web server does; for a
+large transfer, `hibu transfer SRC DST` runs it as a job. It never deletes, and never replaces a file that is
+already there: one that differs is reported in the job's log, the rest is copied, and the job ends as failed so
+that it is noticed.
+
+Dropbox, Google Drive and OneDrive are in the code but switched off (`cloud_logins = no`). Their login answers on
+a port of the machine that every local user can reach, and on a machine where other people have a login, one of
+them could capture it. They can be offered on a machine that only administrators log in to.
+`sites/cglab-2/software/install-rclone.sh` installs a current rclone next to Ubuntu's old one (needed for large
+files on the institute cloud). Sharing with other people is done from the institute cloud itself.
+
+**How storage elsewhere is offered now.** No password is typed into the portal. A Nextcloud, such as the institute's
+cloud, is connected by approval at the cloud itself (`[grant:*]` in `site.conf`): the Data page's Connect button
+opens the cloud's own page, the person logs in there and presses Grant access, and the cloud gives the portal a
+key of its own making, which the person can cancel at the cloud. That key is kept in the person's own rclone
+file (scrambled, not encrypted; root can read it). The cloud then opens in Files like a folder.
+Everything else (a NAS's web page, Dropbox, Google Drive) is a plain link to that service (`[link:*]`). The
+password-typing dialogue described above is still in `hibu` but every offer for it is switched off.
 
 ## Agents
 
@@ -169,8 +233,11 @@ OpenAI-compatible endpoint, which is how a model served on our own GPUs would ap
   `branding/hibu/dashboard/initializers/hibu_usage.rb` is the one place to change.
 - **Secrets** are generated on the machine by the scripts (session-cookie secret, database password) and are not
   in this repository.
+- **VS Code needs a certificate the browser trusts.** With the self-signed one of a test install, VS Code itself
+  works (files, terminal), but notebooks, previews and extension panels do not open: browsers refuse the mechanism
+  behind them on untrusted sites. Use Jupyter for notebooks there, or add the certificate to the browser's trusted ones.
 - **Not for production as it is:** self-signed certificate, unencrypted LDAP, and limits sized for a shared desktop
-  (8 CPUs, 6 GB).
+  (8 CPUs, 12 GB).
 
 ## Where the data are
 
