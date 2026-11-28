@@ -12,7 +12,9 @@
 #      Files listed in RETIRED_FILES are renamed so the portal ignores them.
 #   3. enables Apache's SSL module and disables Ubuntu's default placeholder site
 #   4. enables app development for the users listed in DEV_USERS (a symlink per user),
-#      and links the portal to the branding folder of this repo (name, palettes, marks)
+#      and copies the branding (name, palettes, marks, landing page, login theme) and our apps
+#      into the portal's own folders, owned by root. A folder that differs is first moved to
+#      /var/backups/ood-config/<date-time>/.
 #   5. regenerates the Apache and login-service configuration from ood_portal.yml
 #   6. restarts the login service and Apache, and stops the per-user web servers so they reload
 #   7. prints service state and tests the portal and login endpoints
@@ -30,7 +32,10 @@ REPO="$(cd "$HERE/../../.." && pwd)"
 # The identity (name, palettes, marks, landing page) this site shows: a folder under branding/.
 BRANDING="$REPO/branding/hibu"
 # Apps from apps/ in this repo that every user gets.
-SYSTEM_APPS="jupyter rstudio desktop vscode"
+SYSTEM_APPS="jupyter rstudio desktop vscode agent flow-report singlecell-report species-compare"
+# Apps this script installed in the past and that are no longer offered. Each one found is moved
+# to the backups folder.
+RETIRED_APPS=""
 
 # Files copied as they are: <path under this folder>  ->  /etc/ood/config/<same path>
 PLAIN_FILES="
@@ -86,7 +91,11 @@ if [ ! -s "$SECRET_FILE" ]; then
 fi
 RENDERED="$(mktemp)"
 trap 'rm -f "$RENDERED"' EXIT
-sed "s/@OIDC_CRYPTO_PASSPHRASE@/$(cat "$SECRET_FILE")/" "$HERE/ood_portal.yml" > "$RENDERED"
+# Substituted inside the shell, so the secret never appears on a command line.
+TEMPLATE="$(< "$HERE/ood_portal.yml")"
+SECRET="$(< "$SECRET_FILE")"
+printf '%s\n' "${TEMPLATE//@OIDC_CRYPTO_PASSPHRASE@/"$SECRET"}" > "$RENDERED"
+unset TEMPLATE SECRET
 # ood_portal.yml holds the secret, so it is readable by root only.
 install_config "$RENDERED" /etc/ood/config/ood_portal.yml 600
 for f in $PLAIN_FILES; do
@@ -117,49 +126,79 @@ for u in $DEV_USERS; do
 done
 
 echo "== Branding"
-# On this test machine the stylesheet, script, palettes and marks are LINKED, not copied, so
-# changes to them in the repo show up on a page reload without another root step.
-# On a production site copy the files instead: with links, whoever can write to the repo can
-# change the pages every user sees.
+# Everything the portal reads is COPIED into folders owned by root. The repo is on a network share
+# that other people can write to, so the portal must not read from it directly.
+# After changing styles, landing-page blocks, the login theme or an app, run this script again.
 [ -d "$BRANDING/public" ] && [ -r "$BRANDING/ondemand.d/hibu.yml" ] || { echo "Cannot read $BRANDING"; exit 1; }
-make_link() {   # make_link <target> <link>
-    local target="$1" link="$2"
-    if [ -L "$link" ] && [ "$(readlink "$link")" = "$target" ]; then
-        echo "$link: already linked"
-    elif [ -e "$link" ] || [ -L "$link" ]; then
-        mv "$link" "$link.bak-$STAMP"
-        ln -s "$target" "$link"
-        echo "$link: previous entry saved as $link.bak-$STAMP, now linked to $target"
-    else
-        ln -s "$target" "$link"
-        echo "$link: linked to $target"
-    fi
+BACKUPS="/var/backups/ood-config/$STAMP"
+# Folders are first copied to a staging folder, checked and given to root, and only then moved
+# into place, so a run that fails halfway leaves the portal as it was.
+STAGE="$(mktemp -d /var/tmp/ood-config.XXXXXX)"
+trap 'rm -f "$RENDERED"; rm -rf "$STAGE"' EXIT
+TREES=()
+stage_tree() {   # stage_tree <source folder> <destination folder>
+    local src="$1" dst="$2" odd staged
+    [ -d "$src" ] && [ ! -L "$src" ] || { echo "$src is not a real folder"; exit 1; }
+    # Only plain files and folders are accepted: a link would let the portal read from outside.
+    odd="$(find "$src" ! -type f ! -type d -print -quit)"
+    [ -z "$odd" ] || { echo "$src contains something that is not a plain file or folder: $odd"; exit 1; }
+    staged="$STAGE/${#TREES[@]}"
+    cp -r "$src" "$staged"
+    odd="$(find "$staged" ! -type f ! -type d -print -quit)"
+    [ -z "$odd" ] || { echo "The copy of $src contains something that is not a plain file or folder: $odd"; exit 1; }
+    chown -R root:root "$staged"
+    chmod -R u+rwX,go+rX,go-w "$staged"
+    TREES+=("$staged|$dst")
 }
-mkdir -p /etc/ood/config/ondemand.d
-make_link "$BRANDING/public" /var/www/ood/public/hibu
-# The dashboard settings file must be a real file owned by root: the portal ignores settings
-# files not owned by root, and a link to the repo counts as owned by the repo's owner.
+place_trees() {
+    local entry staged dst
+    for entry in "${TREES[@]}"; do
+        staged="${entry%%|*}"; dst="${entry#*|}"
+        if [ -L "$dst" ]; then
+            rm "$dst"
+            echo "$dst: removed the old link"
+        elif [ -d "$dst" ] && diff -rq --no-dereference "$staged" "$dst" >/dev/null 2>&1; then
+            echo "$dst: unchanged"
+            continue
+        elif [ -e "$dst" ]; then
+            mkdir -p "$BACKUPS$(dirname "$dst")"
+            mv "$dst" "$BACKUPS$dst"
+            echo "$dst: old copy saved as $BACKUPS$dst"
+        fi
+        mv "$staged" "$dst"
+        echo "$dst: installed"
+    done
+}
+mkdir -p /etc/ood/config/ondemand.d /etc/ood/config/apps/dashboard
+stage_tree "$BRANDING/public" /var/www/ood/public/hibu
+# Our own landing-page blocks and the code behind them.
+stage_tree "$BRANDING/dashboard/views"        /etc/ood/config/apps/dashboard/views
+stage_tree "$BRANDING/dashboard/initializers" /etc/ood/config/apps/dashboard/initializers
+# The login page's theme, read by the login service.
+stage_tree "$BRANDING/login-theme" /usr/share/ondemand-dex/web/themes/hibu
+# Announcements shown on the landing page (see the README.txt in that folder).
+stage_tree "$HERE/announcements.d" /etc/ood/config/announcements.d
+# Our apps, for every user.
+for app in $SYSTEM_APPS; do
+    [ -r "$REPO/apps/$app/manifest.yml" ] || { echo "Cannot read $REPO/apps/$app"; exit 1; }
+    stage_tree "$REPO/apps/$app" "/var/www/ood/apps/sys/$app"
+done
+place_trees
+for app in $RETIRED_APPS; do
+    if [ -e "/var/www/ood/apps/sys/$app" ]; then
+        mkdir -p "$BACKUPS/var/www/ood/apps/sys"
+        mv "/var/www/ood/apps/sys/$app" "$BACKUPS/var/www/ood/apps/sys/$app"
+        echo "/var/www/ood/apps/sys/$app: retired (moved to $BACKUPS)"
+    fi
+done
+
+# The dashboard settings file goes in last, because it names the blocks and apps installed above.
+# It must be a real file owned by root: the portal ignores settings files not owned by root.
 if [ -L /etc/ood/config/ondemand.d/hibu.yml ]; then
     rm /etc/ood/config/ondemand.d/hibu.yml
     echo "/etc/ood/config/ondemand.d/hibu.yml: removed the old link"
 fi
 install_config "$BRANDING/ondemand.d/hibu.yml" /etc/ood/config/ondemand.d/hibu.yml 644
-# Our own landing-page blocks and the code behind them (also linked on this test machine).
-# A change to these needs Help > Restart Web Server in the portal, not another root step.
-mkdir -p /etc/ood/config/apps/dashboard
-make_link "$BRANDING/dashboard/views"        /etc/ood/config/apps/dashboard/views
-make_link "$BRANDING/dashboard/initializers" /etc/ood/config/apps/dashboard/initializers
-
-# The login page's theme, read by the login service.
-make_link "$BRANDING/login-theme" /usr/share/ondemand-dex/web/themes/hibu
-
-echo "== System apps"
-# Make our apps available to every user (until now they were sandbox apps of the developer).
-# Linked for the same reason as the branding; copy them on a production site.
-for app in $SYSTEM_APPS; do
-    [ -r "$REPO/apps/$app/manifest.yml" ] || { echo "Cannot read $REPO/apps/$app"; exit 1; }
-    make_link "$REPO/apps/$app" "/var/www/ood/apps/sys/$app"
-done
 
 echo "== 5/7 Regenerate portal configuration"
 /opt/ood/ood-portal-generator/sbin/update_ood_portal

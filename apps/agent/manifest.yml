@@ -1,0 +1,10 @@
+---
+# Not an app with code: a button that leads to our AI agent page (branding/hibu, custom page "agent").
+name: AI Agent
+icon: fa://robot
+category: Interactive Apps
+subcategory: Agents
+description: |
+  An AI agent (Claude Code, Codex, Qwen Code, OpenCode) working in one of your folders. It keeps
+  running when you close the browser, and sends heavy work to the queue.
+url: '/pun/sys/dashboard/custom/agent'

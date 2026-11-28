@@ -176,13 +176,13 @@ h2:has(+ .row .app-launcher-container) {
   color: var(--h-muted); margin: 0 0 0.5rem;
 }
 h2:has(+ .row .app-launcher-container) small { text-transform: none; letter-spacing: 0; font-weight: 400; }
-.row:has(> .app-launcher-container) { gap: 0.75rem; margin: 0 0 1.25rem; }
-.app-launcher-container { flex: 0 0 auto; width: 7.5rem; padding: 0; }
+.row:has(> .app-launcher-container) { gap: 0.5rem; margin: 0 0 1.25rem; }
+.app-launcher-container { flex: 0 0 auto; width: 6.1rem; padding: 0; }
 .app-launcher-container .app-launcher {
   height: 100%; margin: 0; border-radius: 0.6rem; box-shadow: none; background: transparent;
 }
 .app-launcher-container .app-launcher .launcher-click {
-  display: block; height: 100%; padding: 0.8rem 0.4rem 0.7rem;
+  display: block; height: 100%; padding: 0.6rem 0.3rem 0.55rem;
   background: var(--h-surface); color: var(--h-text);
   border: 1px solid var(--h-border); border-radius: 0.6rem;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
@@ -192,9 +192,9 @@ h2:has(+ .row .app-launcher-container) small { text-transform: none; letter-spac
   border-color: var(--h-accent); box-shadow: 0 2px 8px rgba(var(--h-text-rgb), 0.12);
 }
 .app-launcher-container .app-launcher .app-icon {
-  width: 2.25rem; height: 2.25rem; font-size: 2.25rem; line-height: 1; color: var(--h-accent);
+  width: 1.7rem; height: 1.7rem; font-size: 1.7rem; line-height: 1; color: var(--h-accent);
 }
-.app-launcher-container .app-launcher p.app-title { margin: 0.45rem 0 0; font-size: 0.875rem; font-weight: 500; line-height: 1.2; }
+.app-launcher-container .app-launcher p.app-title { margin: 0.35rem 0 0; font-size: 0.8rem; font-weight: 500; line-height: 1.2; }
 /* The caption under each name ("System Installed App") says nothing useful here. */
 .app-launcher-container .app-launcher .center-block > p:not(.app-title),
 .app-launcher-container .app-launcher .center-block > div { display: none; }
@@ -340,3 +340,17 @@ progress.hibu-session-time::-moz-progress-bar { background: var(--h-accent); }
 /* Usage page: the two efficiency bars under "My usage" */
 .hibu-efficiency .hibu-share { white-space: normal; min-width: 0; margin-bottom: 0.6rem; }
 .hibu-efficiency .hibu-share progress { width: calc(100% - 3.2rem); }
+
+/* ---- Narrow right column of the landing page: small cards ------------------------------------ */
+.hibu-side { margin-bottom: 0.75rem; font-size: 0.85rem; }
+.hibu-side > .card-header { padding: 0.4rem 0.7rem; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; }
+.hibu-side > .card-header .hibu-card-note,
+.hibu-side > .card-header .hibu-card-link { font-size: 0.75rem; text-transform: none; letter-spacing: 0; }
+.hibu-side > .card-body { padding: 0.6rem 0.7rem; }
+.hibu-side > .card-footer { padding: 0.35rem 0.7rem; font-size: 0.8rem; }
+.hibu-side .hibu-figures { gap: 0.4rem 1.1rem; }
+.hibu-side .hibu-figure { font-size: 1.25rem; }
+.hibu-side .hibu-figure-label { font-size: 0.75rem; }
+.hibu-side .hibu-share { font-size: 0.8rem; }
+.hibu-side p { margin-bottom: 0.35rem; }
+.hibu-side-note { margin: 0 0.2rem 1rem; }

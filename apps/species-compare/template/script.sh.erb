@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# The job itself: check the inputs, then run the cross-species comparison (species_compare.py, in
+# this folder) with the values from the form. Everything it prints goes to output.log in the
+# session folder. It writes status.txt (OK, or FAILED and a message for the user), which the
+# session card shows when the job has finished. Site-specific paths are marked SITE.
+<%-
+  require "shellwords"
+  q = ->(value) { Shellwords.escape(value.to_s.strip) }
+-%>
+
+# SITE: the shared environment with the software for the portal's analyses
+PYTHON=/opt/conda/envs/analyses/bin/python
+
+SESSION_DIR="$PWD"
+DATASET_A=<%= q.(context.dataset_a) %>
+DATASET_B=<%= q.(context.dataset_b) %>
+ORTHOLOGS=<%= q.(context.orthologs) %>
+LABEL_A=<%= q.(context.label_a) %>
+LABEL_B=<%= q.(context.label_b) %>
+DATASET_A="${DATASET_A/#\~/$HOME}"
+DATASET_B="${DATASET_B/#\~/$HOME}"
+ORTHOLOGS="${ORTHOLOGS/#\~/$HOME}"
+
+# fail <message>: say what went wrong in words the user can act on, record it for the card, stop.
+fail() {
+  echo "PROBLEM: $1"
+  printf 'FAILED\n%s\n' "$1" > "$SESSION_DIR/status.txt"
+  exit 1
+}
+
+echo "Cross-species comparison, started $(date) on $(hostname)"
+[[ -x "$PYTHON" ]] || fail "The analysis software is not installed on this machine ($PYTHON). Please tell the portal administrators."
+for f in "$DATASET_A" "$DATASET_B" "$ORTHOLOGS"; do
+  [[ -n "$f" ]] || fail "One of the three files was left empty. Give both atlases and the orthologue table."
+  [[ -f "$f" ]] || fail "'$f' does not exist or is not a file."
+  [[ -r "$f" ]] || fail "You do not have permission to read '$f'."
+done
+[[ -n "$LABEL_A" && -n "$LABEL_B" ]] || fail "Give the name of the cell-type column for both atlases."
+mkdir -p "$results_dir" 2>/dev/null || fail "Could not create the results folder '$results_dir'. Choose a folder you can write to."
+
+# Use the CPUs the job was given, no more; keep caches in the session folder.
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
+export OPENBLAS_NUM_THREADS="$OMP_NUM_THREADS" MKL_NUM_THREADS="$OMP_NUM_THREADS"
+export MPLCONFIGDIR="$SESSION_DIR/.cache/matplotlib"
+
+# -I: ignore the user's own Python settings and packages, so every run uses the same software.
+"$PYTHON" -I "$SESSION_DIR/species_compare.py" \
+  --a "$DATASET_A" --label-a "$LABEL_A" \
+  --b "$DATASET_B" --label-b "$LABEL_B" \
+  --orthologs "$ORTHOLOGS" \
+  --out "$results_dir" \
+  --status "$SESSION_DIR/status.txt" \
+  --job-id "${SLURM_JOB_ID:-}"
+rc=$?
+
+# The analysis writes status.txt itself; if it could not (it was killed, for example), say so here.
+if [[ ! -s "$SESSION_DIR/status.txt" ]]; then
+  fail "The analysis stopped before it finished (exit code $rc). If the log mentions memory ('oom' or 'Killed'), the atlases are too large for this example."
+fi
+echo "Finished $(date) with exit code $rc"
+exit $rc

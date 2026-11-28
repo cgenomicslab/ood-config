@@ -1,0 +1,126 @@
+<%# The AI agent page (custom page "agent", reached from the AI Agent button): start a session or
+    open, renew and stop the running one; below, every session on this machine and recent use.
+    Starting and opening happen in the portal's terminal, through tools/hibu-shell-wrapper. %>
+<%-
+  # Renew and Stop are links back to this page carrying a one-time code kept in the user's portal
+  # session, so that only a click on this page (not a link from elsewhere) can trigger them.
+  done = nil
+  if params[:do].present? && session[:hibu_agent_code].present? &&
+     ActiveSupport::SecurityUtils.secure_compare(params[:code].to_s, session[:hibu_agent_code].to_s)
+    done = HibuUsage.agent_action(params[:do])
+  end
+  session[:hibu_agent_code] = SecureRandom.hex(16)
+  code = session[:hibu_agent_code]
+  info     = HibuUsage.agents
+  mine     = info['mine']
+  tools    = info['tools'] || []
+  sessions = info['sessions'] || []
+  history  = info['ended_sessions_by_user'] || []
+  rules    = info['rules'] || {}
+  first    = tools.find { |t| t['installed'] }
+  home     = Dir.home
+-%>
+<h1 class="h3 mb-2">AI agent</h1>
+<p class="text-muted">
+  An agent reads and writes files in one of your folders, runs commands, and sends heavy work to the
+  queue as jobs. It runs on this machine, not on the compute nodes, and keeps running when you close
+  the browser. You log in to the tool with your own account; the portal holds no keys. What you show
+  an agent is sent to the tool's provider.
+</p>
+
+<%- if done -%>
+  <div class="alert <%= done[1] ? 'alert-success' : 'alert-warning' %>"><%= done[0] %></div>
+<%- end -%>
+<%- if info.empty? -%>
+  <div class="alert alert-warning">Agent sessions are not set up on this machine.</div>
+<%- elsif mine -%>
+  <div class="card mb-4 hibu-card">
+    <div class="card-header">My session</div>
+    <div class="card-body">
+      <div><strong><%= mine['tool'] %></strong> in <%= mine['folder'] %></div>
+      <div class="small text-muted">Started <%= mine['started'] %></div>
+      <div class="mt-2">Ends <strong><%= mine['ends'] %></strong> (<%= mine['time_left'] %> left).
+        It can be renewed until <%= mine['can_renew_until'] %>.</div>
+    </div>
+    <div class="card-footer d-flex gap-3">
+      <%= link_to 'Open the session', HibuUsage.agent_terminal, class: 'btn btn-primary btn-sm', target: '_blank', rel: 'noopener' %>
+      <%= link_to 'Renew', custom_pages_path(page_code: 'agent', do: 'renew', code: code), class: 'btn btn-outline-secondary btn-sm' %>
+      <%= link_to 'Stop', custom_pages_path(page_code: 'agent', do: 'stop', code: code), class: 'btn btn-outline-danger btn-sm',
+                  data: { turbo_confirm: 'Stop your agent session and the agent in it?', confirm: 'Stop your agent session and the agent in it?' } %>
+    </div>
+  </div>
+<%- else -%>
+  <div class="card mb-4 hibu-card">
+    <div class="card-header">Start a session</div>
+    <div class="card-body">
+      <form id="hibu-agent-form" data-terminal="<%= HibuUsage.agent_terminal('TOOL') %>" data-home="<%= home %>">
+        <div class="mb-3">
+          <%- tools.each do |tool| -%>
+            <div class="form-check">
+              <input class="form-check-input" type="radio" name="tool" id="hibu-tool-<%= tool['id'] %>"
+                     value="<%= tool['id'] %>" <%= 'checked' if tool.equal?(first) %> <%= 'disabled' unless tool['installed'] %>>
+              <label class="form-check-label" for="hibu-tool-<%= tool['id'] %>">
+                <strong><%= tool['name'] %></strong>
+                <span class="text-muted small">· needs <%= tool['needs'] %><%= ' · not installed here' unless tool['installed'] %></span>
+              </label>
+            </div>
+          <%- end -%>
+        </div>
+        <div class="mb-3">
+          <label class="form-label" for="hibu-agent-folder">Project folder</label>
+          <input class="form-control" type="text" id="hibu-agent-folder" name="folder" placeholder="<%= home %>">
+          <div class="form-text">The folder the agent works in. Leave empty for your home folder.
+            <%= link_to 'Look up a folder', OodAppkit.files.url(path: home).to_s, target: '_blank', rel: 'noopener' %></div>
+        </div>
+        <button class="btn btn-primary" type="submit">Start</button>
+      </form>
+      <p class="small text-muted mt-3 mb-0">
+        One session per person, with a small share of this machine (<%= rules['max_cpus'] %> CPUs,
+        <%= rules['max_mem_gb'] %> GB). It ends <%= rules['days'] %> days after you start or last renew
+        it, and after <%= rules['max_total_days'] %> days at most. Your jobs in the queue are not
+        affected, and a new session can usually continue the earlier conversation.
+      </p>
+    </div>
+  </div>
+<%- end -%>
+
+<div class="card mb-4 hibu-card">
+  <div class="card-header">Sessions on this machine now</div>
+  <%- if sessions.empty? -%>
+    <div class="card-body"><p class="text-muted mb-0">None.</p></div>
+  <%- else -%>
+    <div class="table-responsive">
+      <table class="table table-sm mb-0">
+        <thead><tr><th>User</th><th>Tool</th><th>Started</th><th>Ends</th><th>Time left</th></tr></thead>
+        <tbody>
+          <%- sessions.each do |s| -%>
+            <tr>
+              <td><%= s['user'] %><%= ' (me)' if s['mine'] %></td><td><%= s['tool'] %></td>
+              <td><%= s['started'] %></td><td><%= s['ends'] %></td><td><%= s['time_left'] %></td>
+            </tr>
+          <%- end -%>
+        </tbody>
+      </table>
+    </div>
+  <%- end -%>
+</div>
+
+<div class="card mb-4 hibu-card">
+  <div class="card-header">Ended sessions · last <%= info['days'] || 30 %> days</div>
+  <%- if history.empty? -%>
+    <div class="card-body"><p class="text-muted mb-0">None yet.</p></div>
+  <%- else -%>
+    <div class="table-responsive">
+      <table class="table table-sm mb-0">
+        <thead><tr><th>User</th><th>Sessions</th><th>Hours open</th><th>CPU-hours used here</th><th>Peak memory (MB)</th></tr></thead>
+        <tbody>
+          <%- history.each do |h| -%>
+            <tr><td><%= h['user'] %></td><td><%= h['sessions'] %></td><td><%= h['hours'] %></td>
+                <td><%= h['cpu_hours'] %></td><td><%= h['peak_memory_mb'] %></td></tr>
+          <%- end -%>
+        </tbody>
+      </table>
+    </div>
+  <%- end -%>
+  <div class="card-footer small text-muted">Jobs the agents submitted are in the Usage page, with all other jobs.</div>
+</div>

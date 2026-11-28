@@ -1,0 +1,10 @@
+# Reference data on this machine, shown on the portal's Data page and by "hibu reference".
+# Tab-separated: kind, name, path, description. Lines starting with # are ignored.
+# This is an example list for the test machine; paths that do not exist are marked as missing.
+genomes	Genomes	/data/storage.shared/Data/DBs/Genomes	Genome assemblies and annotations, one folder per species
+proteomes	UniProt reference proteomes	/data/storage.shared/Data/UniprotRefLocal	Local copy of the UniProt reference proteomes
+orthology	eggNOG	/data/storage.shared/Data/DBs/eggnog	eggNOG orthologous groups and annotations
+structures	AlphaFold models	/data/storage.shared/Data/DBs/AlphaFold	Predicted protein structures
+structures	PDB	/data/storage.shared/Data/DBs/PDB	Experimental protein structures
+expression	Bulk RNA-seq	/data/storage.shared/Data/DBs/bulkRNAseq	Public bulk RNA-seq datasets
+single-cell	Single-cell RNA-seq	/data/storage.shared/Data/scRNAseq	Single-cell datasets, one folder per species

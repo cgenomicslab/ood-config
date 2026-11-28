@@ -1,0 +1,10 @@
+---
+# An analysis started from a form: it runs as a job and leaves a PDF report and a results folder.
+name: Single-cell overview
+icon: fa://dna
+category: Analyses
+subcategory: Examples
+role: batch_connect
+description: |
+  A first look at one single-cell RNA-seq sample (Cell Ranger output or .h5ad): quality
+  control, clusters, a UMAP and the top marker genes of each cluster, as a PDF report.

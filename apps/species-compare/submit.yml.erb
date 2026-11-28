@@ -1,0 +1,16 @@
+---
+# How the form becomes a Slurm job. Fixed resources: the atlases are read in slices, so memory
+# stays well below this even for atlases of a few hundred thousand cells.
+batch_connect:
+  template: "basic"
+  # Written by template/before.sh.erb; the "running" view links to it.
+  conn_params:
+    - results_dir
+script:
+  # One hour at most; the example pair takes a few minutes, most of it reading the files.
+  wall_time: 3600
+  native:
+    - "--nodes=1"
+    - "--cpus-per-task=2"
+    # Counted as 1000 MB per GB, as in the other apps.
+    - "--mem=4000M"

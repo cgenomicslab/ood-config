@@ -1,0 +1,16 @@
+---
+# How the form becomes a Slurm job. Fixed resources: enough for one 10x sample of up to about
+# 50,000 cells, so people do not have to guess them.
+batch_connect:
+  template: "basic"
+  # Written by template/before.sh.erb; the "running" view links to it.
+  conn_params:
+    - results_dir
+script:
+  # One hour at most; a sample of 10,000 cells takes a few minutes.
+  wall_time: 3600
+  native:
+    - "--nodes=1"
+    - "--cpus-per-task=4"
+    # Counted as 1000 MB per GB, as in the other apps.
+    - "--mem=4000M"

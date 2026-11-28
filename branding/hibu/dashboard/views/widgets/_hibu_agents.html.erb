@@ -1,0 +1,27 @@
+<%# AI agent card on the landing page: the user's own agent session, or how to start one.
+    Everything else is on the AI agent page. %>
+<%-
+  info = HibuUsage.agents
+  mine = info['mine']
+-%>
+<div class="card hibu-card hibu-side">
+  <div class="card-header">AI agent</div>
+  <div class="card-body">
+    <%- if mine -%>
+      <div><strong><%= mine['tool'] %></strong> is running</div>
+      <div class="small text-muted"><%= mine['folder'] %></div>
+      <div class="small mt-1">Ends <%= mine['ends'] %> (<%= mine['time_left'] %> left)</div>
+    <%- else -%>
+      <p class="text-muted mb-0">No agent session. An agent works in one of your folders and sends heavy work to the queue.</p>
+    <%- end -%>
+  </div>
+  <div class="card-footer d-flex justify-content-between">
+    <%- if mine -%>
+      <%= link_to 'Open', HibuUsage.agent_terminal, target: '_blank', rel: 'noopener' %>
+      <%= link_to 'Renew or stop', custom_pages_path(page_code: 'agent') %>
+    <%- end -%>
+    <%- unless mine -%>
+      <%= link_to 'Start an agent', custom_pages_path(page_code: 'agent') %>
+    <%- end -%>
+  </div>
+</div>

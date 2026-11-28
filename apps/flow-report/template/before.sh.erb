@@ -1,0 +1,21 @@
+# Sourced by the job, in the session folder, before the analysis starts.
+# Picks the folder the results go to and writes its path to results_dir.txt, so that the session
+# card can link to it when the job has finished (see completed.html.erb). $results_dir is also
+# put in the connection file (conn_params in submit.yml.erb) for the "running" view.
+<%-
+  require "shellwords"
+  parent = context.results_dir.to_s.strip
+  input  = context.fcs_input.to_s.strip
+-%>
+
+results_parent=<%= Shellwords.escape(parent) %>
+results_parent="${results_parent/#\~/$HOME}"
+[[ -z "$results_parent" ]] && results_parent="$HOME/ondemand-results"
+
+# Name of the run folder: date, analysis, input name (letters, digits, . _ - only).
+input_name="$(basename -- <%= Shellwords.escape(input) %>)"
+input_name="${input_name%.*}"
+input_name="${input_name//[^A-Za-z0-9._-]/_}"
+results_dir="${results_parent%/}/$(date +%Y-%m-%d_%H%M%S)_flow_${input_name:0:40}"
+export results_dir
+echo "$results_dir" > results_dir.txt

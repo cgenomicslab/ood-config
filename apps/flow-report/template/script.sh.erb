@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# The job itself: check the input, then run the flow cytometry analysis (flow_report.R, in this
+# folder) with the values from the form, using R from the shared conda environment flow-r, called
+# by its full path (no "conda activate"). Everything it prints goes to output.log in the session
+# folder. It writes status.txt (OK, or FAILED and a message for the user), which the session card
+# shows when the job has finished. Site-specific paths are marked SITE.
+<%-
+  require "shellwords"
+  input        = Shellwords.escape(context.fcs_input.to_s.strip)
+  fsc_min      = context.fsc_min.to_s.strip
+  fsc_min      = "" unless fsc_min.match?(/\A\d+(\.\d+)?\z/)
+  marker_gates = context.marker_gates.to_s == "1" ? "yes" : "no"
+-%>
+
+# SITE: the shared conda environment with R and flowCore for this analysis
+RSCRIPT=/opt/conda/envs/flow-r/bin/Rscript
+
+SESSION_DIR="$PWD"
+INPUT=<%= input %>
+INPUT="${INPUT/#\~/$HOME}"
+
+# fail <message>: say what went wrong in words the user can act on, record it for the card, stop.
+fail() {
+  echo "PROBLEM: $1"
+  printf 'FAILED\n%s\n' "$1" > "$SESSION_DIR/status.txt"
+  exit 1
+}
+
+echo "Flow cytometry report, started $(date) on $(hostname)"
+[[ -x "$RSCRIPT" ]] || fail "The analysis software is not installed on this machine ($RSCRIPT). Please tell the portal administrators."
+[[ -n "$INPUT" ]] || fail "No input was given. Choose an .fcs file, or a folder that contains .fcs files."
+[[ -e "$INPUT" ]] || fail "'$INPUT' does not exist. Choose an .fcs file, or a folder that contains .fcs files."
+[[ -r "$INPUT" ]] || fail "You do not have permission to read '$INPUT'."
+mkdir -p "$results_dir" 2>/dev/null || fail "Could not create the results folder '$results_dir'. Choose a folder you can write to."
+
+# Use the CPUs the job was given, no more. Ignore the user's own R libraries and settings
+# (--vanilla here, and the script itself uses only the environment's library).
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
+export OPENBLAS_NUM_THREADS="$OMP_NUM_THREADS"
+unset R_LIBS R_LIBS_USER R_PROFILE_USER R_ENVIRON_USER
+
+"$RSCRIPT" --vanilla "$SESSION_DIR/flow_report.R" \
+  --input "$INPUT" \
+  --out "$results_dir" \
+  --status "$SESSION_DIR/status.txt" \
+  --fsc-min "<%= fsc_min %>" \
+  --marker-gates "<%= marker_gates %>" \
+  --job-id "${SLURM_JOB_ID:-}"
+rc=$?
+
+# The analysis writes status.txt itself; if it could not (it was killed, for example), say so here.
+if [[ ! -s "$SESSION_DIR/status.txt" ]]; then
+  fail "The analysis stopped before it finished (exit code $rc). If the log mentions memory ('oom' or 'Killed'), the input is too large for this example."
+fi
+echo "Finished $(date) with exit code $rc"
+exit $rc

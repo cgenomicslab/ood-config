@@ -21,9 +21,12 @@ Needs only Python 3 and the Slurm command-line tools.
 """
 import argparse
 import configparser
+import fcntl
 import json
 import os
+import pwd
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -31,7 +34,7 @@ import sys
 import time
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 HERE = Path(__file__).resolve().parent
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "hibu"
 JOBS_FILE = STATE_DIR / "jobs.json"
@@ -44,6 +47,12 @@ DEFAULTS = {
     "default_cpus": "1", "default_mem_gb": "1", "default_hours": "1",
     "partition": "", "slurm_bin": "/usr/bin",
 }
+# Agent sessions on this machine (hibu agent). They are started, renewed and stopped by the root
+# helper, which keeps the rules; this program only asks it, and opens the session's terminal.
+AGENTCTL = "/usr/local/sbin/hibu-agentctl"
+AGENT_STATE_DIR = Path("/run/hibu-agent")
+AGENT_SESSION_DIR = Path("/run/hibu-agent-sessions")
+AGENT_HISTORY = Path("/var/log/hibu-agent/history.jsonl")
 
 
 class HibuError(Exception):
@@ -74,11 +83,36 @@ def load_config():
     return cfg
 
 
+USER_INSTRUCTIONS = Path.home() / ".config" / "hibu" / "instructions.md"
+
+
 def rules_text():
+    """The site's rules for agents, followed by the user's own instructions if they wrote any
+    in ~/.config/hibu/instructions.md."""
     d = site_dir()
-    if d and (d / "rules.md").is_file():
-        return (d / "rules.md").read_text()
-    return "No site rules are installed for this machine."
+    text = (d / "rules.md").read_text() if d and (d / "rules.md").is_file() \
+        else "No site rules are installed for this machine."
+    own, limit = "", 32768
+    try:
+        if USER_INSTRUCTIONS.is_file():
+            with open(USER_INSTRUCTIONS, "rb") as fh:
+                raw = fh.read(limit + 1)
+            own = raw[:limit].decode("utf-8", "replace").strip()
+            if len(raw) > limit:
+                own += f"\n\n(The rest of this file was left out: only the first {limit // 1024} kB are read.)"
+    except OSError:
+        pass
+    if own:
+        text += f"\n\n# The user's own instructions ({USER_INSTRUCTIONS})\n\n{own}\n"
+    return text
+
+
+def site_config():
+    parser = configparser.ConfigParser(interpolation=None)
+    d = site_dir()
+    if d and (d / "site.conf").is_file():
+        parser.read(d / "site.conf")
+    return parser
 
 
 # ---- Slurm --------------------------------------------------------------------------------------
@@ -219,33 +253,38 @@ def status(job_id=None):
     user = os.environ.get("USER") or os.getlogin()
     if job_id is None:
         rows = []
-        for line in slurm("squeue", "-h", "-u", user, "-o", "%i|%j|%T|%M|%l|%C|%m|%r").splitlines():
-            i, n, s, used, limit, cpus, mem, reason = line.split("|")
+        # The job name is free text and can contain the separator, so it is asked for last.
+        for line in slurm("squeue", "-h", "-u", user, "-o", "%i|%T|%M|%l|%C|%m|%r|%j").splitlines():
+            f = line.split("|", 7)
+            if len(f) < 8 or not f[0][:1].isdigit():
+                continue
+            i, s, used, limit, cpus, mem, reason, n = f
             rows.append({"job_id": i, "name": n, "state": s, "run_time": used, "time_limit": limit,
                          "cpus": cpus, "memory": mem, "waiting_because": reason if s == "PENDING" else None})
         return {"jobs": rows, "note": None if rows else "No jobs are waiting or running."}
 
     job_id = check_job_id(job_id)
-    fmt = "JobID,JobName,State,ExitCode,Elapsed,Timelimit,AllocCPUS,ReqMem,Start,End,CPUTimeRAW,TotalCPU,MaxRSS"
-    lines = [l.split("|") for l in slurm("sacct", "-n", "-P", "-j", job_id, f"--format={fmt}").splitlines()]
+    fmt = "JobID,State,ExitCode,Elapsed,Timelimit,AllocCPUS,ReqMem,Start,End,CPUTimeRAW,TotalCPU,MaxRSS,JobName"
+    lines = [l.split("|", 12) for l in slurm("sacct", "-n", "-P", "-j", job_id, f"--format={fmt}").splitlines()]
+    lines = [f for f in lines if len(f) == 13 and f[0][:1].isdigit()]
     job = next((f for f in lines if "." not in f[0]), None)
     if job is None:
         # Not in the accounting records (yet); fall back to the live queue.
-        live = slurm("squeue", "-h", "-j", job_id, "-o", "%i|%j|%T|%M|%l|%r").strip()
-        if not live:
+        live = slurm("squeue", "-h", "-j", job_id, "-o", "%i|%T|%M|%l|%r|%j").strip().split("|", 5)
+        if len(live) < 6:
             raise HibuError(f"Job {job_id} is not known to Slurm.")
-        i, n, s, used, limit, reason = live.split("|")
+        i, s, used, limit, reason, n = live
         return {"job_id": i, "name": n, "state": s, "run_time": used, "time_limit": limit,
                 "waiting_because": reason if s == "PENDING" else None}
-    state = job[2].split()[0]
-    result = {"job_id": job[0], "name": job[1], "state": state, "exit_code": job[3], "run_time": job[4],
-              "time_limit": job[5], "cpus": job[6], "memory_reserved": job[7], "started": job[8], "ended": job[9],
+    state = (job[1].split() or ["UNKNOWN"])[0]
+    result = {"job_id": job[0], "name": job[12], "state": state, "exit_code": job[2], "run_time": job[3],
+              "time_limit": job[4], "cpus": job[5], "memory_reserved": job[6], "started": job[7], "ended": job[8],
               "log": load_jobs().get(job_id, {}).get("log")}
     if state not in ("RUNNING", "PENDING"):
-        reserved = float(job[10] or 0)
-        used = _clock_seconds(job[11])
-        peaks = [m for m in (_megabytes(f[12]) for f in lines if "." in f[0]) if m is not None]
-        req = _megabytes(job[7])
+        reserved = float(job[9] or 0)
+        used = _clock_seconds(job[10])
+        peaks = [m for m in (_megabytes(f[11]) for f in lines if "." in f[0]) if m is not None]
+        req = _megabytes(job[6])
         if peaks and used is not None and reserved > 0:
             result["cpu_used_percent"] = min(100, round(100 * used / reserved))
             if req:
@@ -302,19 +341,162 @@ def queue():
     return {"partitions": out, "jobs_running": states.count("RUNNING"), "jobs_waiting": states.count("PENDING")}
 
 
+def _gb(n_bytes):
+    return round(n_bytes / 1e9, 1)
+
+
+STORAGE_CACHE = STATE_DIR / "storage.json"
+
+
+def _storage_cache():
+    try:
+        return json.loads(STORAGE_CACHE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _storage_cache_set(key, value):
+    cache = _storage_cache()
+    cache[key] = value
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = STORAGE_CACHE.with_suffix(f".tmp{os.getpid()}")
+    tmp.write_text(json.dumps(cache))
+    os.replace(tmp, STORAGE_CACHE)
+
+
+def _my_use(path):
+    """How much the user keeps under a folder of their own, in bytes, or None if not known yet.
+    Measuring a large folder is slow and loads the file server, so it is done in the background,
+    at most once a day (once a week after a measurement that did not finish), and the last result
+    is shown meanwhile."""
+    hit = _storage_cache().get(path)
+    if not hit or time.time() > hit.get("next", 0):
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "storage-measure", path],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    return hit["bytes"] if hit else None
+
+
+def storage_measure(path):
+    """Measure one folder and remember the result (run in the background by _my_use)."""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    name = "".join(c if c.isalnum() else "_" for c in path)[-80:]
+    with open(STATE_DIR / f"storage{name}.lock", "w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 0                        # this folder is being measured already
+        hit = _storage_cache().get(path)
+        if hit and time.time() <= hit.get("next", 0):
+            return 0                        # measured while we waited
+        try:
+            done = subprocess.run(["nice", "-n", "19", "du", "-sxk", path], capture_output=True, text=True, timeout=900)
+            used = int(done.stdout.split()[0]) * 1024
+        except (subprocess.TimeoutExpired, OSError, ValueError, IndexError):
+            used = hit["bytes"] if hit else None
+            again = 7 * 86400               # too large or unreachable: do not hammer the file server
+        else:
+            again = 86400
+        now = int(time.time())
+        _storage_cache_set(path, {"time": now, "bytes": used, "next": now + again})
+    return 0
+
+
+def _quotas():
+    """The user's disk quotas by device, from "quota": {device: (used, soft, hard)} in bytes.
+    Empty where quotas are not in use. Asked at most every 10 minutes."""
+    if not shutil.which("quota"):
+        return {}
+    hit = _storage_cache().get("quota")
+    if hit and time.time() - hit["time"] < 600:
+        return {k: tuple(v) for k, v in hit["found"].items()}
+    try:
+        out = subprocess.run(["quota", "-w", "-p"], capture_output=True, text=True, timeout=10).stdout
+    except (subprocess.TimeoutExpired, OSError):
+        out = ""
+    found = {}
+    for line in out.splitlines()[2:]:
+        f = line.split()
+        if len(f) >= 4 and f[1].rstrip("*").isdigit() and f[2].isdigit() and f[3].isdigit():
+            found[f[0]] = (int(f[1].rstrip("*")) * 1024, int(f[2]) * 1024, int(f[3]) * 1024)
+    try:
+        _storage_cache_set("quota", {"time": int(time.time()), "found": found})
+    except OSError:
+        pass
+    return found
+
+
+def storage():
+    """The storage places of this machine: what each is for, how full it is, and how much of it
+    is the user's."""
+    cfg, me, quotas, rows = site_config(), pwd.getpwuid(os.getuid()).pw_name, None, []
+    for section in cfg.sections():
+        if not section.startswith("storage:"):
+            continue
+        s = cfg[section]
+        path = s.get("path", "").replace("{user}", me)
+        row = {"label": s.get("label", section[8:]), "path": path, "purpose": s.get("purpose", ""),
+               "exists": os.path.isdir(path)}
+        if row["exists"]:
+            try:
+                v = os.statvfs(path)
+                used_blocks = v.f_blocks - v.f_bfree
+                row.update(total_gb=_gb(v.f_blocks * v.f_frsize), free_gb=_gb(v.f_bavail * v.f_frsize),
+                           percent_full=round(100 * used_blocks / (used_blocks + v.f_bavail))
+                           if used_blocks + v.f_bavail else None)
+            except OSError:
+                row["exists"] = False
+                rows.append(row)
+                continue
+            if s.getboolean("mine", fallback=False):
+                if quotas is None:
+                    quotas = _quotas()
+                device = ""
+                if quotas:
+                    try:
+                        device = subprocess.run(["findmnt", "-n", "-o", "SOURCE", "-T", path], capture_output=True,
+                                                text=True, timeout=5).stdout.strip().split("[")[0]
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
+                if device in quotas and max(quotas[device][1:]) > 0:
+                    used, soft, hard = quotas[device]
+                    soft = soft or hard             # only a hard limit is set
+                    row.update(my_gb=_gb(used), quota_gb=_gb(soft), quota_hard_gb=_gb(hard or soft),
+                               percent_of_quota=round(100 * used / soft))
+                else:
+                    used = _my_use(path)
+                    row["my_gb"] = _gb(used) if used is not None else None
+        rows.append(row)
+    return {"storage": rows}
+
+
+def reference():
+    """Reference data kept on this machine (genomes, databases, datasets) and where it is."""
+    d, rows = site_dir(), []
+    if d and (d / "reference.tsv").is_file():
+        for line in (d / "reference.tsv").read_text().splitlines():
+            f = line.split("\t")
+            if line.startswith("#") or len(f) < 4:
+                continue
+            rows.append({"kind": f[0], "name": f[1], "path": f[2], "description": f[3],
+                         "available": os.path.exists(f[2])})
+    return {"reference": rows, "note": None if rows else "No reference data is listed for this machine."}
+
+
 def usage(days=30):
     """The user's own usage over the last days: jobs and core-hours."""
     days = max(1, min(int(days), 365))
     user = os.environ.get("USER") or os.getlogin()
-    rows = [l.split("|") for l in slurm("sacct", "-n", "-P", "-X", "-u", user, "-S", f"now-{days}days", "-E", "now",
-                                       "--format=JobID,JobName,State,CPUTimeRAW").splitlines()]
+    rows = [l.split("|", 3) for l in slurm("sacct", "-n", "-P", "-X", "-u", user, "-S", f"now-{days}days", "-E", "now",
+                                          "--format=JobID,State,CPUTimeRAW,JobName").splitlines()]
+    rows = [f for f in rows if len(f) == 4 and f[0][:1].isdigit() and f[1].strip() and f[2].isdigit()]
     by_state = {}
     for f in rows:
-        by_state[f[2].split()[0]] = by_state.get(f[2].split()[0], 0) + 1
-    via_tool = [f for f in rows if f[1].startswith(NAME_PREFIX)]
-    return {"days": days, "jobs": len(rows), "core_hours": round(sum(int(f[3] or 0) for f in rows) / 3600, 2),
+        by_state[f[1].split()[0]] = by_state.get(f[1].split()[0], 0) + 1
+    via_tool = [f for f in rows if f[3].startswith(NAME_PREFIX)]
+    return {"days": days, "jobs": len(rows), "core_hours": round(sum(int(f[2]) for f in rows) / 3600, 2),
             "jobs_by_outcome": by_state, "jobs_submitted_through_hibu": len(via_tool),
-            "core_hours_through_hibu": round(sum(int(f[3] or 0) for f in via_tool) / 3600, 2)}
+            "core_hours_through_hibu": round(sum(int(f[2]) for f in via_tool) / 3600, 2)}
 
 
 def rules():
@@ -323,36 +505,631 @@ def rules():
 
 
 # How each agent program registers a tool server for the current user: its own command for it.
-# {hibu} is replaced by the path of this program.
+# {name} is the name the agent shows for the server; the server's command line is appended.
 AGENTS = {
-    "claude": {"name": "Claude Code", "add": ["claude", "mcp", "add", "--scope", "user", "hibu", "--", "{hibu}", "mcp"],
-               "remove": ["claude", "mcp", "remove", "--scope", "user", "hibu"]},
-    "codex":  {"name": "Codex", "add": ["codex", "mcp", "add", "hibu", "--", "{hibu}", "mcp"],
-               "remove": ["codex", "mcp", "remove", "hibu"]},
-    "qwen":   {"name": "Qwen Code", "add": ["qwen", "mcp", "add", "--scope", "user", "hibu", "{hibu}", "mcp"],
-               "remove": ["qwen", "mcp", "remove", "--scope", "user", "hibu"]},
+    "claude": {"name": "Claude Code", "add": ["claude", "mcp", "add", "--scope", "user", "{name}", "--"],
+               "remove": ["claude", "mcp", "remove", "--scope", "user", "{name}"]},
+    "codex":  {"name": "Codex", "add": ["codex", "mcp", "add", "{name}", "--"],
+               "remove": ["codex", "mcp", "remove", "{name}"]},
+    "qwen":   {"name": "Qwen Code", "add": ["qwen", "mcp", "add", "--scope", "user", "{name}"],
+               "remove": ["qwen", "mcp", "remove", "--scope", "user", "{name}"]},
+    # OpenCode 1.19 writes the server into ~/.config/opencode/opencode.json and replaces an entry of
+    # the same name; it has no command to remove one.
+    "opencode": {"name": "OpenCode", "add": ["opencode", "mcp", "add", "{name}", "--"], "remove": None},
+}
+# The tools offered for agent sessions: the program to run, what the user needs for it, and how to
+# pick up an earlier conversation in it.
+AGENT_TOOLS = {
+    "claude":   {"name": "Claude Code", "program": "claude", "needs": "your own Anthropic account",
+                 "resume": "claude -c"},
+    "codex":    {"name": "Codex", "program": "codex", "needs": "your own OpenAI account",
+                 "resume": "codex resume --last"},
+    "qwen":     {"name": "Qwen Code", "program": "qwen", "needs": "your own API key (no free tier)",
+                 "resume": "qwen -c"},
+    "opencode": {"name": "OpenCode", "program": "opencode", "needs": "your own key for any provider, or a local model",
+                 "resume": None},
 }
 
 
-def setup(which="all"):
-    """Connect this tool to the agent programs installed here, for the current user. It runs each
-    agent's own "mcp add" command, which writes that agent's settings in the user's home."""
-    chosen = list(AGENTS) if which == "all" else [which]
-    installed = shutil.which("hibu")
-    me = installed if installed else str(Path(__file__).resolve())
+# ---- The site's own model ---------------------------------------------------------------------------
+
+# The provider name the site's model has in OpenCode ("hibu/<model>").
+MODEL_PROVIDER = "hibu"
+
+
+def model_slot(check=False):
+    """The model this site offers to agents without an account ([model] in site.conf), or None.
+    With check, the endpoint is asked for its models (a network call, a few seconds at most):
+    None if it does not answer, and "model = auto" becomes the first model it lists."""
+    cfg = site_config()
+    if not cfg.has_section("model"):
+        return None
+    m = cfg["model"]
+    endpoint = (m.get("endpoint") or "").rstrip("/")
+    if not m.getboolean("enabled", fallback=False) or not m.get("model") \
+            or not re.fullmatch(r"https?://[A-Za-z0-9._:\[\]-]+(/[A-Za-z0-9._/-]*)?", endpoint):
+        return None
+    slot = {"label": m.get("label") or "Free test model", "endpoint": endpoint, "model": m["model"],
+            "context": m.getint("context", fallback=32768), "output": m.getint("output", fallback=4096),
+            "note": m.get("note") or "", "api_key_env": m.get("api_key_env") or ""}
+    if check:
+        import urllib.request
+        try:
+            with urllib.request.urlopen(endpoint + "/models", timeout=4) as r:
+                listed = [d["id"] for d in json.load(r)["data"]]
+        except Exception:
+            return None
+        if slot["model"] == "auto":
+            if not listed:
+                return None
+            slot["model"] = listed[0]
+    return slot
+
+
+def agent_tools():
+    """AGENT_TOOLS, and "free" (OpenCode with the site's model, no account) when site.conf offers one."""
+    tools = dict(AGENT_TOOLS)
+    slot = model_slot()
+    if slot:
+        tools["free"] = {"name": slot["label"], "program": "opencode", "resume": None, "site_model": True,
+                         "needs": "no account" + (f" ({slot['note']})" if slot["note"] else "")}
+    return tools
+
+
+def model_session(tool):
+    """Environment that points this session's OpenCode at the site's model, without writing
+    anything in the user's own settings; and the slot itself. ({}, None) for every other tool."""
+    if not tool.get("site_model"):
+        return {}, None
+    slot = model_slot(check=True)
+    if not slot:
+        raise HibuError("The site's model does not answer, so this session cannot start. Choose another tool.")
+    key_env = slot["api_key_env"]
+    # Read by OpenCode on top of all its config files, for this process only: merged with the
+    # user's settings, it adds this provider, makes it the default and connects hibu.
+    conf = {"$schema": "https://opencode.ai/config.json",
+            "model": f"{MODEL_PROVIDER}/{slot['model']}",
+            "small_model": f"{MODEL_PROVIDER}/{slot['model']}",
+            "provider": {MODEL_PROVIDER: {
+                "npm": "@ai-sdk/openai-compatible", "name": slot["label"],
+                "options": {"baseURL": slot["endpoint"],
+                            "apiKey": f"{{env:{key_env}}}" if key_env else "none",
+                            # a small model on a CPU can take many minutes before its first word
+                            "timeout": False, "headerTimeout": 3600000, "chunkTimeout": 1800000},
+                "models": {slot["model"]: {"name": slot["label"], "tool_call": True,
+                                           "limit": {"context": slot["context"], "output": slot["output"]}}}}},
+            "mcp": {"hibu": {"type": "local", "command": [_this_program(), "mcp"], "enabled": True}}}
+    return {"OPENCODE_CONFIG_CONTENT": json.dumps(conf)}, slot
+
+
+# ---- Agent sessions on this machine ---------------------------------------------------------------
+
+def _me():
+    return pwd.getpwuid(os.getuid()).pw_name
+
+
+def _agentctl(*args):
+    """Ask the root helper to act on the caller's own session."""
+    if not Path(AGENTCTL).exists():
+        raise HibuError("Agent sessions are not set up on this machine.")
+    done = subprocess.run(["sudo", "-n", AGENTCTL, *args], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise HibuError(done.stderr.strip() or "The agent session service refused the request.")
+    return json.loads(done.stdout)
+
+
+def _read_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _when(seconds):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(seconds))
+
+
+def _left(seconds):
+    seconds = max(0, int(seconds))
+    days, hours = seconds // 86400, (seconds % 86400) // 3600
+    return f"{days} d {hours} h" if days else f"{hours} h {(seconds % 3600) // 60} min"
+
+
+def _socket(user=None):
+    return AGENT_SESSION_DIR / (user or _me()) / "tmux.sock"
+
+
+def _session_alive():
+    return subprocess.run(["tmux", "-S", str(_socket()), "has-session"], capture_output=True).returncode == 0
+
+
+def _describe(state, mine=False):
+    now = time.time()
+    end = min(state["expires"], state["latest_end"])
+    row = {"user": state["user"], "tool": agent_tools().get(state["tool"], {}).get("name", state["tool"]),
+           "started": _when(state["started"]), "ends": _when(end), "time_left": _left(end - now),
+           "can_renew_until": _when(state["latest_end"])}
+    if mine:
+        start = _read_json(AGENT_STATE_DIR / f"{state['user']}.start") or {}
+        row["folder"] = start.get("folder")
+    return row
+
+
+def agent_status():
+    """The caller's own agent session, or None."""
+    state = _read_json(AGENT_STATE_DIR / f"{_me()}.json")
+    return _describe(state, mine=True) if state and _session_alive() else None
+
+
+def agent_sessions(days=30):
+    """Every agent session on this machine now (without folders), and a summary of the last days
+    per user. Open to all users of the machine, like the job queue."""
+    me, rows = _me(), []
+    for path in sorted(AGENT_STATE_DIR.glob("*.json")) if AGENT_STATE_DIR.is_dir() else []:
+        state = _read_json(path)
+        if state:
+            rows.append({**_describe(state), "mine": state["user"] == me})
+    days = max(1, min(int(days), 365))
+    since, totals = time.time() - days * 86400, {}
+    try:
+        lines = AGENT_HISTORY.read_text().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict) or e.get("event") != "stop" or e.get("time", 0) < since or "user" not in e:
+            continue
+        t = totals.setdefault(e["user"], {"user": e["user"], "sessions": 0, "hours": 0.0, "cpu_hours": 0.0,
+                                          "peak_memory_mb": 0})
+        t["sessions"] += 1
+        t["hours"] += max(0, e["time"] - (e.get("started") or e["time"])) / 3600
+        t["cpu_hours"] += (e.get("cpu_seconds") or 0) / 3600
+        t["peak_memory_mb"] = max(t["peak_memory_mb"], e.get("peak_memory_mb") or 0)
+    history = [{**t, "hours": round(t["hours"], 1), "cpu_hours": round(t["cpu_hours"], 2)}
+               for t in sorted(totals.values(), key=lambda t: -t["hours"])]
+    return {"sessions": rows, "mine": agent_status(), "days": days, "ended_sessions_by_user": history,
+            "rules": agent_rules(),
+            "tools": [{"id": k, "name": v["name"], "needs": v["needs"], "installed": bool(shutil.which(v["program"]))}
+                      for k, v in agent_tools().items()]}
+
+
+def agent_rules():
+    """The rules for agent sessions on this machine, from the [agents] section of limits.conf."""
+    rules = {"max_cpus": "2", "max_mem_gb": "4", "days": "3", "max_total_days": "14"}
+    d = site_dir()
+    if d and (d / "limits.conf").is_file():
+        parser = configparser.ConfigParser()
+        parser.read(d / "limits.conf")
+        if parser.has_section("agents"):
+            rules.update({k: v for k, v in parser["agents"].items() if k in rules})
+    return rules
+
+
+def agent_start(tool, workdir=None):
+    tools = agent_tools()
+    if tool not in tools:
+        raise HibuError(f"Unknown tool '{tool}'. Choose one of: {', '.join(tools)}.")
+    if not shutil.which(tools[tool]["program"]):
+        raise HibuError(f"{tools[tool]['name']} is not installed on this machine.")
+    if tools[tool].get("site_model") and not model_slot(check=True):
+        raise HibuError(f"{tools[tool]['name']} is not running on this machine at the moment. Choose another tool.")
+    folder = str(Path(workdir or Path.home()).expanduser())
+    _agentctl("start", tool, folder)
+    for _ in range(50):                 # the terminal appears a moment after the unit starts
+        if _session_alive():
+            break
+        time.sleep(0.1)
+    return agent_status()
+
+
+def agent_renew():
+    return _describe(_agentctl("renew"), mine=True)
+
+
+def agent_stop():
+    return _agentctl("stop")
+
+
+def agent_run():
+    """The session itself. Started by the system (hibu-agent@USER.service) as the user; it starts
+    the terminal program in the background with the agent in it, and returns."""
+    user = _me()
+    start = _read_json(AGENT_STATE_DIR / f"{user}.start")
+    tools = agent_tools()
+    if not start or start.get("tool") not in tools:
+        raise HibuError("There is no request for an agent session.")
+    tool = tools[start["tool"]]
+    program = shutil.which(tool["program"])
+    if not program:
+        raise HibuError(f"{tool['name']} is not installed on this machine.")
+    folder = start["folder"] if Path(str(start.get("folder"))).is_dir() else str(Path.home())
+    # Connect this tool to the agent, the first time.
+    marker = STATE_DIR / f"setup-{start['tool']}"
+    if start["tool"] in AGENTS and not marker.exists():
+        try:
+            setup(start["tool"])
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+        except Exception:
+            pass
+    lines = [f"HIBU agent session: {tool['name']} in {folder}",
+             "Heavy work goes to the queue (hibu submit). Closing the browser leaves this running."]
+    if tool["resume"]:
+        lines.append(f"To continue your previous conversation in this folder, leave the agent and type: {tool['resume']}")
+    # The site's model, for this session only: given to the agent in its environment.
+    env, slot = model_session(tool)
+    if slot:
+        lines.insert(1, f"Model: {slot['label']} ({slot['model']}, no account). It can take minutes to answer.")
+    banner = "printf '%s\\n' " + " ".join(shlex.quote(line) for line in lines) + " ''"
+    after = ("printf '\\n%s\\n' "
+             + shlex.quote("The agent has ended. This is a shell in the same session; type exit to end the session."))
+    command = f"{banner}; {shlex.quote(program)}; {after}; exec bash -l"
+    setenv = [part for k, v in env.items() for part in ("-e", f"{k}={v}")]
+    done = subprocess.run(["tmux", "-S", str(_socket(user)), "new-session", "-d", "-s", "agent", "-c", folder,
+                           *setenv, command], capture_output=True, text=True)
+    if done.returncode != 0:
+        raise HibuError(done.stderr.strip() or "tmux could not start the session.")
+    # Tell the system which process is the session, so the unit ends when the terminal program does.
+    pid = subprocess.run(["tmux", "-S", str(_socket(user)), "display-message", "-p", "#{pid}"],
+                         capture_output=True, text=True).stdout.strip()
+    if not pid.isdigit():
+        raise HibuError("tmux started but did not report its process id.")
+    (_socket(user).parent / "tmux.pid").write_text(pid + "\n")
+    return 0
+
+
+def _attach():
+    env = {k: v for k, v in os.environ.items() if k != "TMUX"}
+    return subprocess.run(["tmux", "-S", str(_socket()), "attach-session", "-t", "agent"], env=env).returncode
+
+
+def _choose_tool():
+    print("\nWhich AI tool do you want to work with?\n")
+    tools = agent_tools()
+    keys = list(tools)
+    for n, key in enumerate(keys, 1):
+        t = tools[key]
+        missing = "" if shutil.which(t["program"]) else "   (not installed here)"
+        print(f"  {n}. {t['name']:<12} needs {t['needs']}{missing}")
+    while True:
+        answer = input(f"\nNumber (1-{len(keys)}): ").strip()
+        if answer.isdigit() and 1 <= int(answer) <= len(keys):
+            return keys[int(answer) - 1]
+
+
+def agent_open(tool=None, workdir=None, ask=True):
+    """Open my agent session in this terminal, starting it first if there is none."""
+    if not sys.stdin.isatty():
+        raise HibuError("This needs a terminal. Use: hibu agent --status, --renew or --stop.")
+    current = agent_status()
+    if current is None:
+        if tool is None:
+            tool = _choose_tool()
+        if workdir is None and ask:
+            workdir = input(f"Project folder [{Path.home()}]: ").strip() or None
+        current = agent_start(tool, workdir)
+        if current is None:
+            raise HibuError("The session started but its terminal did not appear. Try: hibu agent")
+    elif tool and agent_tools().get(tool, {}).get("name") != current["tool"]:
+        print(f"You already have a session with {current['tool']}; opening that one.")
+        time.sleep(2)
+    print(f"Session ends {current['ends']} ({current['time_left']} left). Renew with: hibu agent --renew")
+    time.sleep(1)
+    _attach()
+    print("\nYou left the session; it keeps running. Come back with: hibu agent" if agent_status()
+          else "\nThe session has ended.")
+    return 0
+
+
+def agent_shell(argv):
+    """Called by the portal's terminal for the pseudo-hosts hibu-agent, hibu-agent-TOOL,
+    hibu-agent-renew and hibu-agent-stop (see hibu-shell-wrapper)."""
+    host = argv[0] if argv else "hibu-agent"
+    action = host[len("hibu-agent"):].lstrip("-")
+    folder = None
+    if len(argv) >= 3:                  # the portal passes a folder as: cd '<folder>' ; exec ${SHELL} -l
+        m = re.fullmatch(r"cd '(.*)' ; exec \$\{SHELL\} -l", argv[2], re.S)
+        folder = m.group(1).replace("'\\''", "'") if m else None
+    try:
+        if action == "renew":
+            if input("Renew your agent session? [Y/n] ").strip().lower() in ("", "y", "yes"):
+                now = agent_renew()
+                print(f"Renewed. Your session now ends {now['ends']} ({now['time_left']} left).")
+        elif action == "stop":
+            if input("Stop your agent session and the agent in it? [y/N] ").strip().lower() == "y":
+                agent_stop()
+                print("Stopped.")
+        elif action and action not in agent_tools():
+            print(f"Unknown request '{action}'.")
+        elif action and agent_status() is None and input(
+                f"Start {agent_tools()[action]['name']} in {folder or Path.home()}? [Y/n] ").strip().lower() not in ("", "y", "yes"):
+            print("Not started.")
+        else:
+            agent_open(action or None, folder, ask=not action)
+    except HibuError as e:
+        print(f"\n{e}")
+    except (EOFError, KeyboardInterrupt):
+        return 0
+    try:
+        input("\nPress Enter to close this terminal.")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    return 0
+
+
+def _this_program():
+    return shutil.which("hibu") or str(Path(__file__).resolve())
+
+
+def _register(server_name, command, which="all", remove_only=False):
+    """Add (or remove) a tool server in the agent programs installed here, for the current user,
+    with each agent's own "mcp add" command, which writes that agent's settings in the user's home."""
     report = []
-    for key in chosen:
+    for key in (list(AGENTS) if which == "all" else [which]):
         agent = AGENTS[key]
         if not shutil.which(agent["add"][0]):
             report.append(f"{agent['name']}: not installed here, skipped")
             continue
-        subprocess.run(agent["remove"], capture_output=True, text=True)      # replace an older entry
-        done = subprocess.run([part.replace("{hibu}", me) for part in agent["add"]], capture_output=True, text=True)
+        if agent["remove"]:
+            subprocess.run([part.replace("{name}", server_name) for part in agent["remove"]],
+                           capture_output=True, text=True)                  # replace an older entry
+        if remove_only:
+            report.append(f"{agent['name']}: {server_name} removed" if agent["remove"] else
+                          f"{agent['name']}: cannot remove {server_name} itself; delete it under \"mcp\" in its settings")
+            continue
+        done = subprocess.run([part.replace("{name}", server_name) for part in agent["add"]] + command,
+                              capture_output=True, text=True)
         if done.returncode == 0:
-            report.append(f"{agent['name']}: connected ({me} mcp)")
+            report.append(f"{agent['name']}: connected ({' '.join(command)})")
         else:
             report.append(f"{agent['name']}: could not be connected: {(done.stderr or done.stdout).strip()}")
     return report
+
+
+def setup(which="all"):
+    """Connect this tool to the agent programs installed here, for the current user."""
+    return _register("hibu", [_this_program(), "mcp"], which)
+
+
+# ---- Remote clusters: this tool on another machine, reached over SSH ------------------------------
+#
+# "hibu remote add NAME HOST" makes the job tools of a cluster available to the agents on this
+# computer. Nothing is installed here but this program; on the cluster only hibu itself is needed.
+# The agent's calls are passed, one at a time, to "hibu mcp" on the cluster over SSH.
+#
+# A cluster that asks for a password and a one-time code cannot be logged in to by an agent, so
+# the user logs in once ("hibu remote login NAME"); SSH keeps that connection open for some hours
+# and the calls reuse it. When it has closed, a call fails at once with a message saying so.
+
+REMOTES_FILE = Path.home() / ".config" / "hibu" / "remotes.json"
+REMOTE_NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
+REMOTE_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,252}")
+REMOTE_USER = re.compile(r"[A-Za-z_][A-Za-z0-9._-]{0,63}")
+REMOTE_HIBU = re.compile(r"[A-Za-z0-9_./~-]{1,200}")
+
+
+def _remotes():
+    try:
+        found = json.loads(REMOTES_FILE.read_text())
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _remote_valid(name, remote):
+    """The same checks as when a remote is added, repeated on every use: the file can be edited
+    by hand, and these values end up on an ssh command line."""
+    return (isinstance(remote, dict) and REMOTE_NAME.fullmatch(str(name))
+            and REMOTE_HOST.fullmatch(str(remote.get("host", "")))
+            and (not remote.get("user") or REMOTE_USER.fullmatch(str(remote["user"])))
+            and (not remote.get("hibu") or REMOTE_HIBU.fullmatch(str(remote["hibu"]))))
+
+
+def _remotes_write(remotes):
+    REMOTES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = REMOTES_FILE.with_suffix(f".tmp{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(json.dumps(remotes, indent=1))
+    os.replace(tmp, REMOTES_FILE)
+
+
+def _remote(name):
+    remotes = _remotes()
+    if name not in remotes:
+        known = ", ".join(remotes) or "none"
+        raise HibuError(f"No remote cluster called '{name}' (known: {known}). Add one with: hibu remote add NAME HOST")
+    if not _remote_valid(name, remotes[name]):
+        raise HibuError(f"The entry for '{name}' in {REMOTES_FILE} is not valid. Remove it and add the remote again.")
+    return remotes[name]
+
+
+def _ssh(remote, *options):
+    """The ssh command line for a remote, up to and including the host."""
+    control = Path.home() / ".ssh" / "hibu-%C"          # %C: a hash of host, port and user; short on every system
+    target = f"{remote['user']}@{remote['host']}" if remote.get("user") else remote["host"]
+    return [os.environ.get("HIBU_SSH", "ssh"), "-o", f"ControlPath={control}", *options, "--", target]
+
+
+def _remote_connected(remote):
+    try:
+        return subprocess.run(_ssh(remote, "-O", "check"), capture_output=True, text=True, timeout=10).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
+def _remote_call(name, messages, timeout=90):
+    """Send JSON-RPC messages to "hibu mcp" on the remote over the open connection and return
+    the replies by id. Never asks for a password: without a usable connection it fails at once."""
+    remote = _remote(name)
+    command = _ssh(remote, "-T", "-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ConnectTimeout=10",
+                   "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3") + [remote.get("hibu", "hibu"), "mcp"]
+    text = "".join(json.dumps(m) + "\n" for m in messages)
+    try:
+        done = subprocess.run(command, input=text, capture_output=True, text=True, errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise HibuError(f"{name} did not answer within {timeout} seconds. If this was a job submission, the job may "
+                        f"have been submitted all the same: check job_status before submitting again.")
+    except OSError as e:
+        raise HibuError(f"ssh could not be started: {e}")
+    replies = {}
+    for line in done.stdout.splitlines():           # anything the login prints around the replies is skipped
+        if line.startswith("{"):
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(reply, dict) and "id" in reply:
+                replies[reply["id"]] = reply
+    if not replies:
+        if not _remote_connected(remote):
+            raise HibuError(f"Not logged in to {name}. Ask the user to run this in a terminal: hibu remote login {name}")
+        detail = (done.stderr.strip().splitlines() or ["no answer"])[-1]
+        raise HibuError(f"{name} did not run hibu ({detail}). Is hibu installed there? "
+                        f"If it is not on the PATH, add the remote again with --hibu PATH.")
+    return replies
+
+
+INIT = {"jsonrpc": "2.0", "id": "init", "method": "initialize",
+        "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "hibu-remote", "version": "1"}}}
+
+
+def remote_add(name, host, user=None, hibu_path=None, which="all"):
+    if not REMOTE_NAME.fullmatch(name):
+        raise HibuError("A remote's name is lowercase letters, digits and -, for example: imbb")
+    if not REMOTE_HOST.fullmatch(host) or (user and not REMOTE_USER.fullmatch(user)):
+        raise HibuError("That host or user name contains characters that are not allowed.")
+    if hibu_path and not REMOTE_HIBU.fullmatch(hibu_path):
+        raise HibuError("The path of hibu on the remote contains characters that are not allowed.")
+    remotes = _remotes()
+    remotes[name] = {k: v for k, v in {"host": host, "user": user, "hibu": hibu_path}.items() if v}
+    _remotes_write(remotes)
+    report = _register(f"hibu-{name}", [_this_program(), "remote-mcp", name], which)
+    return {"remote": name, "host": host, "agents": report,
+            "next": f"Log in once with: hibu remote login {name}   (then restart your agent)"}
+
+
+def remote_remove(name):
+    remotes = _remotes()
+    if name not in remotes:
+        _remote(name)                       # raises, naming the remotes that exist
+    if _remote_valid(name, remotes[name]):  # an entry damaged by hand is removed without being used
+        remote_logout(name)
+    del remotes[name]
+    _remotes_write(remotes)
+    return {"removed": name, "agents": _register(f"hibu-{name}", [], remove_only=True)}
+
+
+def remote_login(name, hours=8):
+    """Open the connection the agent's calls will reuse. Asks for the password (and the one-time
+    code, where the cluster wants one) in this terminal, once. The connection closes after the
+    given hours without use; every call counts as use."""
+    remote = _remote(name)
+    if _remote_connected(remote):
+        return remote_status(name)
+    if not sys.stdin.isatty():
+        raise HibuError(f"Logging in needs a terminal. Run: hibu remote login {name}")
+    (Path.home() / ".ssh").mkdir(mode=0o700, exist_ok=True)
+    hours = max(1, min(int(hours), 24))
+    # "auto" also clears a socket left behind by a connection that died.
+    done = subprocess.run(_ssh(remote, "-o", "ControlMaster=auto", "-o", f"ControlPersist={hours}h",
+                               "-o", "ServerAliveInterval=60") + ["true"])
+    if done.returncode != 0:
+        raise HibuError(f"Could not log in to {name}.")
+    return remote_status(name)
+
+
+def remote_logout(name):
+    remote = _remote(name)
+    subprocess.run(_ssh(remote, "-O", "exit"), capture_output=True, text=True)
+    return {"remote": name, "logged_in": False}
+
+
+def remote_status(name=None):
+    rows = []
+    for key, remote in _remotes().items():
+        if name and key != name:
+            continue
+        if not _remote_valid(key, remote):
+            rows.append({"remote": str(key), "problem": "not a valid entry; add it again with: hibu remote add"})
+            continue
+        row = {"remote": key, "host": remote["host"], "logged_in": _remote_connected(remote)}
+        if name and row["logged_in"]:
+            try:
+                reply = _remote_call(key, [INIT], timeout=30)["init"]
+                row["hibu_there"] = reply.get("result", {}).get("serverInfo", {}).get("version", "?")
+            except (HibuError, KeyError) as e:
+                row["problem"] = str(e)
+        rows.append(row)
+    if name and not rows:
+        _remote(name)
+    return {"remotes": rows, "note": None if rows else "No remote clusters. Add one with: hibu remote add NAME HOST"}
+
+
+def remote_mcp_serve(name):
+    """A tool server for the agents on this computer whose tools act on the remote cluster. The
+    list of tools is this program's own; each call is passed to hibu on the cluster."""
+    remote = _remote(name)
+    sys.stdin.reconfigure(errors="replace")
+    where = f"{name} ({remote['host']})"
+    note = (f"These tools act on the remote cluster {where}, not on this computer: jobs run there, and every path "
+            f"(workdir, script, logs) is a path on {where}. Files are not copied between this computer and the "
+            f"cluster; ask the user before copying anything. Before any work there, call cluster_rules to read that "
+            f"cluster's rules. If a call says the user is not logged in, ask them "
+            f"to run 'hibu remote login {name}' in a terminal; do not try to log in yourself.")
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except Exception:
+            mcp_reply(None, error={"code": -32700, "message": "Parse error"})
+            continue
+        for one in (msg if isinstance(msg, list) else [msg]):
+            if not isinstance(one, dict):
+                mcp_reply(None, error={"code": -32600, "message": "Invalid request"})
+                continue
+            method, message_id, params = one.get("method"), one.get("id"), one.get("params")
+            if message_id is None:
+                continue
+            params = params if isinstance(params, dict) else {}
+            try:
+                if method == "initialize":
+                    asked = params.get("protocolVersion")
+                    mcp_reply(message_id, {
+                        "protocolVersion": asked if asked in MCP_VERSIONS else MCP_VERSIONS[0],
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": f"hibu-{name}", "version": VERSION},
+                        "instructions": note,
+                    })
+                elif method == "ping":
+                    mcp_reply(message_id, {})
+                elif method == "tools/list":
+                    mcp_reply(message_id, {"tools": [{"name": n, "description": f"[On {where}] {d}", "inputSchema": sch}
+                                                     for n, (_f, d, sch) in TOOLS.items()]})
+                elif method == "tools/call":
+                    call = {"jsonrpc": "2.0", "id": "call", "method": "tools/call",
+                            "params": {"name": params.get("name"), "arguments": params.get("arguments") or {}}}
+                    try:
+                        reply = _remote_call(name, [INIT, call]).get("call")
+                    except HibuError as e:
+                        mcp_reply(message_id, {"content": [{"type": "text", "text": str(e)}], "isError": True})
+                        continue
+                    if reply is None:
+                        mcp_reply(message_id, {"content": [{"type": "text", "text": f"{name} gave no answer to this call."}],
+                                               "isError": True})
+                    elif "error" in reply:
+                        mcp_reply(message_id, error=reply["error"])
+                    else:
+                        mcp_reply(message_id, reply.get("result"))
+                else:
+                    mcp_reply(message_id, error={"code": -32601, "message": f"Method not found: {method}"})
+            except Exception as e:      # never let one bad message end the server
+                mcp_reply(message_id, error={"code": -32603, "message": f"Internal error: {type(e).__name__}: {e}"})
 
 
 # name -> (function, description for agents, JSON schema of its arguments)
@@ -386,6 +1163,12 @@ TOOLS = {
                    {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}),
     "my_usage": (usage, "The user's own usage over the last days: jobs and core-hours.",
                  {"type": "object", "properties": {"days": {"type": "integer", "description": "Default 30."}}}),
+    "storage": (storage, "The storage places of this machine: what each is for, how full it is and how much "
+                         "of it is the user's. Check before writing large results.",
+                {"type": "object", "properties": {}}),
+    "reference_data": (reference, "Reference data already on this machine (genomes, databases, datasets) and "
+                                  "where it is. Look here before downloading anything.",
+                       {"type": "object", "properties": {}}),
 }
 
 
@@ -432,23 +1215,32 @@ def mcp_handle(msg):
             text, failed = str(e), True
         except TypeError as e:
             text, failed = f"Wrong arguments for {name}: {e}", True
+        except Exception as e:          # never let one bad call end the server
+            text, failed = f"{name} failed: {type(e).__name__}: {e}", True
         mcp_reply(message_id, {"content": [{"type": "text", "text": text}], "isError": failed})
     else:
         mcp_reply(message_id, error={"code": -32601, "message": f"Method not found: {method}"})
 
 
 def mcp_serve():
+    sys.stdin.reconfigure(errors="replace")
     for line in sys.stdin:
         line = line.strip()
         if not line:
             continue
         try:
             msg = json.loads(line)
-        except ValueError:
+        except Exception:               # not JSON, or nested too deeply to parse
             mcp_reply(None, error={"code": -32700, "message": "Parse error"})
             continue
         for one in (msg if isinstance(msg, list) else [msg]):
-            mcp_handle(one)
+            if not isinstance(one, dict):
+                mcp_reply(None, error={"code": -32600, "message": "Invalid request"})
+                continue
+            try:
+                mcp_handle(one)
+            except Exception as e:      # never let one bad message end the server
+                mcp_reply(one.get("id"), error={"code": -32603, "message": f"Internal error: {type(e).__name__}: {e}"})
 
 
 # ---- Command line -------------------------------------------------------------------------------
@@ -476,10 +1268,44 @@ def main():
     s.add_argument("job_id")
     sub.add_parser("queue", help="how busy the cluster is now")
     sub.add_parser("limits", help="what a job may ask for, and the partitions")
+    sub.add_parser("storage", help="the storage places here: what each is for, how full, how much is yours")
+    sub.add_parser("reference", help="reference data kept on this machine, and where")
+    s = sub.add_parser("storage-measure")
+    s.add_argument("path")
     s = sub.add_parser("usage", help="your usage over the last days")
     s.add_argument("--days", type=int, default=30)
     sub.add_parser("rules", help="the rules of this cluster for agents")
+    s = sub.add_parser("agent", help="open your AI agent session on this machine, starting one if needed")
+    s.add_argument("--tool", choices=[*AGENT_TOOLS, "free"], help="which tool to start (asked if not given)")
+    s.add_argument("--dir", dest="workdir", help="folder the agent works in (default: your home folder)")
+    s.add_argument("--status", action="store_true", help="show my session and when it ends")
+    s.add_argument("--renew", action="store_true", help="move the end of my session to the full period from now")
+    s.add_argument("--stop", action="store_true", help="stop my session and the agent in it")
+    s = sub.add_parser("agents", help="all agent sessions on this machine, and recent use per user")
+    s.add_argument("--days", type=int, default=30)
+    sub.add_parser("agent-run")
+    s = sub.add_parser("agent-shell")
+    s.add_argument("argv", nargs=argparse.REMAINDER)
     sub.add_parser("mcp", help="serve these functions to an agent over the Model Context Protocol")
+    s = sub.add_parser("remote", help="use a cluster from this computer: its job tools for your agents, over SSH")
+    rs = s.add_subparsers(dest="remote_cmd", required=True)
+    r = rs.add_parser("add", help="add a cluster and connect it to your agent programs")
+    r.add_argument("name", help="a short name of your choice, e.g. imbb")
+    r.add_argument("host", help="the cluster's login host")
+    r.add_argument("--user", help="your user name there, if different from here")
+    r.add_argument("--hibu", dest="hibu_path", help="path of hibu on the cluster, if it is not on the PATH")
+    r = rs.add_parser("login", help="log in once; the connection stays open for your agents")
+    r.add_argument("name")
+    r.add_argument("--hours", type=int, default=8,
+                   help="the connection closes after this many hours without use (default 8, at most 24)")
+    r = rs.add_parser("logout", help="close the connection")
+    r.add_argument("name")
+    r = rs.add_parser("status", help="which clusters are added, and whether you are logged in")
+    r.add_argument("name", nargs="?")
+    r = rs.add_parser("remove", help="forget a cluster and disconnect it from your agent programs")
+    r.add_argument("name")
+    s = sub.add_parser("remote-mcp")
+    s.add_argument("name")
     s = sub.add_parser("setup", help="connect hibu to your agent programs (Claude Code, Codex, Qwen Code)")
     s.add_argument("agent", nargs="?", default="all", choices=["all", *AGENTS])
 
@@ -490,6 +1316,34 @@ def main():
             return 0
         if a.cmd == "setup":
             print("\n".join(setup(a.agent)))
+            return 0
+        if a.cmd == "remote-mcp":
+            remote_mcp_serve(a.name)
+            return 0
+        if a.cmd == "remote":
+            result = {"add": lambda: remote_add(a.name, a.host, a.user, a.hibu_path),
+                      "login": lambda: remote_login(a.name, a.hours),
+                      "logout": lambda: remote_logout(a.name),
+                      "status": lambda: remote_status(a.name),
+                      "remove": lambda: remote_remove(a.name)}[a.remote_cmd]()
+            print(json.dumps(result, indent=1, ensure_ascii=False))
+            return 0
+        if a.cmd == "storage-measure":
+            return storage_measure(a.path)
+        if a.cmd == "agent-run":
+            return agent_run()
+        if a.cmd == "agent-shell":
+            return agent_shell(a.argv)
+        if a.cmd == "agent":
+            if a.stop:
+                result = agent_stop()
+            elif a.renew:
+                result = agent_renew()
+            elif a.status:
+                result = agent_status() or {"note": "You have no agent session. Start one with: hibu agent"}
+            else:
+                return agent_open(a.tool, a.workdir)
+            print(json.dumps(result, indent=1, ensure_ascii=False))
             return 0
         if a.cmd == "rules":
             print(rules_text())
@@ -502,6 +1356,8 @@ def main():
             "submit": lambda: submit(a.command, a.script, a.name, a.cpus, a.mem_gb, a.hours, a.workdir, a.partition),
             "status": lambda: status(a.job_id), "cancel": lambda: cancel(a.job_id),
             "queue": queue, "limits": limits, "usage": lambda: usage(a.days),
+            "storage": storage, "reference": reference,
+            "agents": lambda: agent_sessions(a.days),
         }[a.cmd]()
         print(json.dumps(result, indent=1, ensure_ascii=False))
         return 0

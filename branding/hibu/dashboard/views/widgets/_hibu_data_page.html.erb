@@ -1,0 +1,49 @@
+<%# The Data page (custom page "data"): where to keep what, and the reference data that is
+    already on this machine. Both lists come from /etc/hibu (site.conf, reference.tsv). %>
+<%-
+  places    = HibuUsage.storage
+  reference = HibuUsage.reference
+-%>
+<h1 class="h3 mb-2">Data</h1>
+
+<div class="card mb-4 hibu-card">
+  <div class="card-header">Where to keep what</div>
+  <div class="table-responsive">
+    <table class="table table-sm mb-0">
+      <thead><tr><th>Place</th><th>Folder</th><th>For</th><th>Mine</th><th>Free</th></tr></thead>
+      <tbody>
+        <%- places.each do |p| -%>
+          <tr>
+            <td><%= p['label'] %></td>
+            <td><%= p['exists'] ? link_to(p['path'], OodAppkit.files.url(path: p['path']).to_s) : p['path'] %></td>
+            <td><%= p['purpose'] %></td>
+            <td><%= p['quota_gb'] ? "#{p['my_gb']} of #{p['quota_gb']} GB" : (p['my_gb'] ? "#{p['my_gb']} GB" : '') %></td>
+            <td><%= p['free_gb'] ? "#{p['free_gb'].to_f.round} GB" : 'not available' %></td>
+          </tr>
+        <%- end -%>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card mb-4 hibu-card">
+  <div class="card-header">Reference data on this machine</div>
+  <%- if reference.empty? -%>
+    <div class="card-body"><p class="text-muted mb-0">Nothing is listed yet.</p></div>
+  <%- else -%>
+    <div class="table-responsive">
+      <table class="table table-sm mb-0">
+        <thead><tr><th>Kind</th><th>Name</th><th>What</th><th>Folder</th></tr></thead>
+        <tbody>
+          <%- reference.each do |r| -%>
+            <tr>
+              <td><%= r['kind'] %></td><td><%= r['name'] %></td><td><%= r['description'] %></td>
+              <td><%= r['available'] ? link_to(r['path'], OodAppkit.files.url(path: r['path']).to_s) : "#{r['path']} (missing)" %></td>
+            </tr>
+          <%- end -%>
+        </tbody>
+      </table>
+    </div>
+  <%- end -%>
+  <div class="card-footer small text-muted">Use these in place instead of downloading your own copy. They do not count against your space.</div>
+</div>

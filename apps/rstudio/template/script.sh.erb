@@ -3,7 +3,7 @@
 # Site-specific paths are marked SITE.
 
 # SITE: container image (rocker/rstudio), and the data folders to make visible inside it
-IMAGE=/data/nfs.P8/shared/containers/rocker-rstudio-4.sif
+IMAGE=/opt/containers/rocker-rstudio-4.sif
 DATA_BIND=/data
 
 WORKING_DIR="<%= session.staged_root %>"
@@ -59,6 +59,7 @@ exec apptainer exec --cleanenv \
   --bind "$DATA_BIND" \
   "$IMAGE" \
   /usr/lib/rstudio-server/bin/rserver \
+    --www-address "${bind_addr}" \
     --www-port "${port}" \
     --server-daemonize 0 \
     --server-user "$USER" \

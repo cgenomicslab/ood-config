@@ -27,7 +27,7 @@ echo "Starting VS Code in $WORKING_DIR on port ${port} at $(date)"
 set -x
 exec code-server \
   --auth password \
-  --bind-addr "0.0.0.0:${port}" \
+  --bind-addr "${bind_addr}:${port}" \
   --disable-telemetry \
   --disable-update-check \
   --ignore-last-opened \

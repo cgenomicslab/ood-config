@@ -1,6 +1,3 @@
-<form action="/node/<%= host %>/<%= port %>/login" method="post" target="_blank">
-  <input type="hidden" name="password" value="<%= password %>">
-  <button class="btn btn-primary" type="submit">
-    <i class="fa fa-eye"></i> Connect to JupyterLab
-  </button>
-</form>
+<a class="btn btn-primary" href="/node/<%= host %>/<%= port %>/lab?token=<%= password %>" target="_blank" rel="noopener">
+  <i class="fa fa-eye"></i> Connect to JupyterLab
+</a>

@@ -7,7 +7,7 @@
   my_groups = HibuUsage.slurm_accounts
   my_rows = groups.select { |row| my_groups.include?(row[:account]) }
 -%>
-<div class="card mb-4 hibu-card">
+<div class="card hibu-card hibu-side">
   <div class="card-header">Usage · <%= HibuUsage::PERIODS[days].downcase %></div>
   <div class="card-body">
     <%- if mine.nil? -%>

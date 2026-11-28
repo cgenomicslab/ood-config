@@ -1,0 +1,34 @@
+<%# Storage card on the landing page: each storage place of this machine, how full it is and how
+    much of it is the user's. The places are listed in /etc/hibu/site.conf. %>
+<%- places = HibuUsage.storage.select { |p| p['exists'] } -%>
+<%- unless places.empty? -%>
+<div class="card hibu-card hibu-side">
+  <div class="card-header d-flex justify-content-between align-items-center">
+    <span>Storage</span>
+    <%= link_to 'Reference data', custom_pages_path(page_code: 'data'), class: 'hibu-card-link' %>
+  </div>
+  <div class="card-body">
+    <%- places.each do |p| -%>
+      <%-
+        quota   = p['quota_gb']
+        percent = quota ? p['percent_of_quota'] : p['percent_full']
+        detail  = if quota
+                    "#{p['my_gb']} of #{quota} GB"
+                  elsif p['my_gb']
+                    "mine #{p['my_gb']} GB · #{p['free_gb'].to_f.round} GB free"
+                  else
+                    "#{p['free_gb'].to_f.round} GB free"
+                  end
+      -%>
+      <div class="hibu-share hibu-share-brief mb-2" title="<%= p['purpose'] %>">
+        <div class="d-flex justify-content-between">
+          <%= link_to p['label'], OodAppkit.files.url(path: p['path']).to_s %>
+          <span class="text-muted"><%= detail %></span>
+        </div>
+        <progress max="100" value="<%= percent.to_i %>"><%= percent.to_i %>%</progress>
+        <span><%= percent.to_i %>%</span>
+      </div>
+    <%- end -%>
+  </div>
+</div>
+<%- end -%>

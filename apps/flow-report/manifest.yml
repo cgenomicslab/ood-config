@@ -1,0 +1,11 @@
+---
+# An analysis started from a form: it runs as a job and leaves a PDF report and a results folder.
+# Runs in R (flowCore) from the shared conda environment /opt/conda/envs/flow-r.
+name: Flow cytometry report
+icon: fa://chart-bar
+category: Analyses
+subcategory: Examples
+role: batch_connect
+description: |
+  Gates one .fcs file, or every .fcs file in a folder (debris, single cells, a cut-off per
+  marker), and writes a PDF report with the plots and tables. No programming needed.

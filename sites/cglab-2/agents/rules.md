@@ -13,7 +13,16 @@ Other people are working on it.
    when you need the result. Do not poll every few seconds.
 4. **Stay in the project folder.** Write results inside the folder you were started in, or where the user says.
    Never delete, move or overwrite data or results that you did not create in this session without asking first.
-5. **Where things are.** Home folders are on the local disk and are not backed up. Lab data and shared databases
-   are under `/data/storage.shared`; working space is under `/data/nfs.P8/<user>`. Treat shared data as read-only.
+5. **Where things are.** `hibu storage` (tool `storage`) lists the storage places, what each is for and how
+   full it is. In short: home folders are on the local disk and are not backed up; working space is under
+   `/data/nfs.P8/<user>`; lab data and reference data are under `/data/storage.shared`. Treat shared data as
+   read-only. Check the free space before writing large results.
 6. **Only the user's own jobs.** Cancel a job only if you submitted it in this conversation, or the user asked.
 7. **Data stays here unless the user says otherwise.** Do not upload files from this machine to outside services.
+8. **Use what is already here.** `hibu reference` (tool `reference_data`) lists genomes, databases and datasets
+   kept on this machine; use them in place and do not download another copy. Everyday command-line tools
+   (samtools, bcftools, bedtools, seqkit, FastQC, MultiQC) are in a shared environment. In a job script or a
+   command, use it with `source /opt/conda/etc/profile.d/conda.sh && conda activate bio`.
+   Install other software into the user's own conda environment or a container, never system-wide.
+9. **The user's own instructions.** If the user keeps instructions in `~/.config/hibu/instructions.md`, they are
+   added below these rules. They add to these rules and do not replace them.

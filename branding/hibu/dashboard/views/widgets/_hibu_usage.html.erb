@@ -98,6 +98,31 @@
             <%- end -%>
           </div>
         </div>
+        <%- by_month = mine ? HibuUsage.group_months(6) : nil -%>
+        <%- if by_month && by_month[:rows].any? -%>
+          <div class="card mb-4 hibu-card">
+            <div class="card-header">Per group and month · core-hours</div>
+            <div class="table-responsive">
+              <table class="table table-sm mb-0 hibu-groups">
+                <thead>
+                  <tr><th>Group</th><%- by_month[:months].each do |m| -%><th class="text-end"><%= m %></th><%- end -%><th class="text-end">Total</th></tr>
+                </thead>
+                <tbody>
+                  <%- by_month[:rows].each do |row| -%>
+                    <tr class="<%= 'hibu-mine' if my_groups.include?(row[:account]) %>">
+                      <td><%= row[:account] %></td>
+                      <%- by_month[:months].each do |m| -%>
+                        <td class="text-end"><%= row[:by_month][m].zero? ? '–' : HibuUsage.hours(row[:by_month][m]) %></td>
+                      <%- end -%>
+                      <td class="text-end"><strong><%= HibuUsage.hours(row[:total]) %></strong></td>
+                    </tr>
+                  <%- end -%>
+                </tbody>
+              </table>
+            </div>
+            <div class="card-footer small text-muted">This month so far, and the five before it.</div>
+          </div>
+        <%- end -%>
       </div>
     </div>
 

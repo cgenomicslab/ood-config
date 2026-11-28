@@ -12,7 +12,9 @@
 # hides other users' records, the totals must come from a table that a read-only service account
 # fills on a schedule; group_totals is the one method to replace.
 
+require 'date'
 require 'etc'
+require 'json'
 require 'open3'
 require 'time'
 
@@ -26,16 +28,116 @@ module HibuUsage
 
   # Run a Slurm command and return its output lines, or nil if it failed.
   def run(command, *args)
-    out, _err, status = Open3.capture3(File.join(SLURM_BIN, command), *args)
-    status.success? ? out.lines.map(&:chomp).reject(&:empty?) : nil
+    out = capture(File.join(SLURM_BIN, command), args, SLURM_TIMEOUT)
+    out&.lines&.map(&:chomp)&.reject(&:empty?)
+  end
+
+  SLURM_TIMEOUT = 30
+
+  # Standard output of a program, or nil if it failed or did not finish in time. It is not
+  # waited for beyond that: a program stuck on a dead server cannot be stopped.
+  def capture(program, args, timeout)
+    stdin, stdout, stderr, wait = Open3.popen3(program, *args)
+    stdin.close
+    reader = Thread.new { stdout.read rescue nil }
+    Thread.new { stderr.read rescue nil }
+    unless wait.join(timeout)
+      Process.kill('KILL', wait.pid) rescue nil
+      return nil
+    end
+    return nil unless wait.value.success? && reader.join(timeout)
+
+    reader.value.to_s
   rescue StandardError
     nil
   end
 
-  def cached(key, &block)
+  HIBU = '/usr/local/bin/hibu'
+
+  # Output of a hibu command as parsed JSON, or {} if it failed or hibu is not installed.
+  # It is given a few seconds: hibu looks at network storage, and a file server that does not
+  # answer must not hold up the page.
+  HIBU_TIMEOUT = 8
+
+  def hibu_json(*args)
+    out = capture(HIBU, args, HIBU_TIMEOUT)
+    out ? JSON.parse(out) : {}
+  rescue StandardError
+    {}
+  end
+
+  # The storage places of this machine with the user's share ("hibu storage").
+  def storage
+    hibu_json('storage').fetch('storage', [])
+  end
+
+  # Reference data on this machine ("hibu reference").
+  def reference
+    hibu_json('reference').fetch('reference', [])
+  end
+
+  # The two help contacts from /etc/hibu/site.conf: [help:portal] for this portal and
+  # [help:cluster] for the cluster. Each is { name:, address:, url: }, with nil where not set.
+  def help_contacts
+    text = File.read('/etc/hibu/site.conf')
+    %w[portal cluster].to_h do |kind|
+      section = text[/^\[help:#{kind}\]\s*$(.*?)(?=^\[|\z)/m, 1].to_s
+      value = ->(key) { section[/^[ \t]*#{key}[ \t]*[=:][ \t]*(\S.*?)[ \t]*$/, 1] }
+      address = value.call('address')
+      url = value.call('url')
+      [kind.to_sym, { name: value.call('name'),
+                      address: (address if address.to_s.match?(/\A[^@\s]+@[^@\s]+\z/)),
+                      url: (url if url.to_s.match?(%r{\Ahttps?://\S+\z})) }]
+    end
+  rescue StandardError
+    { portal: {}, cluster: {} }
+  end
+
+  # A mail link's body with what support will ask for already filled in.
+  def help_mail_body(host, sessions)
+    ['Describe what you did and what happened:', '', '',
+     '--- filled in by the portal ---',
+     "User: #{username}",
+     "Portal: #{host}",
+     "Time: #{Time.now.strftime('%Y-%m-%d %H:%M')}",
+     "Running sessions: #{sessions.empty? ? 'none' : sessions.join(', ')}"].join("\n")
+  end
+
+  # AI agent sessions on this machine, from "hibu agents": everyone's sessions (without folders),
+  # the user's own under "mine", recent use per user and the tools offered. {} if not set up.
+  def agents(days = DEFAULT_PERIOD)
+    hibu_json('agents', '--days', days.to_i.to_s)
+  end
+
+  # Renew or stop the user's own agent session ("hibu agent --renew" / "--stop"). Returns a
+  # sentence to show, and whether it worked.
+  def agent_action(action)
+    flag = { 'renew' => '--renew', 'stop' => '--stop' }[action.to_s]
+    return ['Unknown request.', false] unless flag
+
+    out = capture(HIBU, ['agent', flag], 30)
+    return ['That did not work. Is your session still running?', false] unless out
+
+    if action.to_s == 'renew'
+      ends = (JSON.parse(out)['ends'] rescue nil)
+      ["Renewed. Your session now ends #{ends}.", true]
+    else
+      ['Your session has been stopped.', true]
+    end
+  end
+
+  # Address of the portal's terminal for an agent request: "" opens my session, a tool id starts
+  # one with that tool, "renew" and "stop" do that. See tools/hibu-shell-wrapper.
+  def agent_terminal(request = '')
+    host = request.to_s.empty? ? 'hibu-agent' : "hibu-agent-#{request}"
+    OodAppkit.shell.url(host: host).to_s
+  end
+
+  def cached(key, expires_in: CACHE_FOR, &block)
     return yield unless defined?(Rails) && Rails.cache
 
-    Rails.cache.fetch("hibu_usage/#{Etc.getlogin || Process.uid}/#{key}", expires_in: CACHE_FOR, &block)
+    # skip_nil: a failed or timed-out query is asked again next time, not remembered.
+    Rails.cache.fetch("hibu_usage/#{Etc.getlogin || Process.uid}/#{key}", expires_in: expires_in, skip_nil: true, &block)
   end
 
   def period(value)
@@ -113,12 +215,18 @@ module HibuUsage
     end
   end
 
-  SACCT_FORMAT = 'JobID,JobName,Account,State,ElapsedRaw,AllocCPUS,CPUTimeRAW,Start,TotalCPU,MaxRSS,ReqMem'
+  # The job name is free text chosen by the user and can contain the separator. It is asked for
+  # last, and only for the user's own jobs, so it cannot shift the other fields or the totals
+  # of a group.
+  SACCT_FORMAT = 'JobID,Account,State,ElapsedRaw,AllocCPUS,CPUTimeRAW,Start,TotalCPU,MaxRSS,ReqMem'
+  SACCT_FIELDS = 10
+  JOB_ID = /\A\d+([_+]\d+)?(\.[\w+]+)?\z/
 
   # Slurm prints one line for the job and one for each of its parts ("steps"). The job line has
   # the reservation and the CPU time used; peak memory is only on the step lines.
   def jobs(days, all_users: false)
-    args = ['-n', '-P', '-S', "now-#{days}days", '-E', 'now', "--format=#{SACCT_FORMAT}"]
+    format = all_users ? SACCT_FORMAT : "#{SACCT_FORMAT},JobName"
+    args = ['-n', '-P', '-S', "now-#{days}days", '-E', 'now', "--format=#{format}"]
     args += all_users ? ['-a'] : ['-u', username]
     lines = run('sacct', *args)
     return nil unless lines
@@ -126,12 +234,12 @@ module HibuUsage
     job_rows = {}
     peak_rss = Hash.new(0.0)
     lines.each do |line|
-      f = line.split('|', -1)
-      next if f.length < 11
+      f = line.split('|', SACCT_FIELDS + 1)
+      next if f.length < SACCT_FIELDS || f[0] !~ JOB_ID
 
       base, step = f[0].split('.', 2)
       if step
-        rss = megabytes(f[9])
+        rss = megabytes(f[8])
         peak_rss[base] = rss if rss && rss > peak_rss[base]
       else
         job_rows[base] = f
@@ -139,12 +247,12 @@ module HibuUsage
     end
 
     job_rows.map do |base, f|
-      cpus = f[5].to_i
-      Job.new(id: f[0], name: f[1], account: f[2], state: f[3].split.first.to_s,
-              seconds: f[4].to_i, cpus: cpus, cpu_seconds: f[6].to_i, start: f[7],
-              used_cpu_seconds: clock_seconds(f[8]),
+      cpus = f[4].to_i
+      Job.new(id: f[0], name: f[10].to_s, account: f[1], state: f[2].split.first.to_s,
+              seconds: f[3].to_i, cpus: cpus, cpu_seconds: f[5].to_i, start: f[6],
+              used_cpu_seconds: clock_seconds(f[7]),
               max_rss_mb: peak_rss.key?(base) ? peak_rss[base] : nil,
-              req_mem_mb: requested_megabytes(f[10], cpus))
+              req_mem_mb: requested_megabytes(f[9], cpus))
     end
   end
 
@@ -235,6 +343,31 @@ module HibuUsage
           share: total.zero? ? 0.0 : seconds.to_f / total, efficiency: efficiency(js) }
       end
       rows.sort_by { |r| -r[:core_hours] }
+    end
+  end
+
+  # Core-hours per group and calendar month, for the last months (this month included):
+  # { months: ["2026-09", ...], rows: [{ account:, by_month: { "2026-09" => hours }, total: }] }.
+  def group_months(months = 6)
+    cached("group-months/#{months}", expires_in: 3600) do
+      today = Date.today
+      first = Date.new(today.year, today.month, 1) << (months - 1)
+      # One line per job (no steps), three fields: a light query even over many months.
+      lines = run('sacct', '-a', '-X', '-n', '-P', '-S', first.strftime('%Y-%m-%d'), '-E', 'now',
+                  '--format=Account,CPUTimeRAW,Start')
+      next nil unless lines
+
+      names = (0...months).map { |i| (first >> i).strftime('%Y-%m') }
+      table = Hash.new { |h, k| h[k] = Hash.new(0.0) }
+      lines.each do |line|
+        account, seconds, start = line.split('|', 3)
+        month = start.to_s[0, 7]
+        next if account == 'root' || !names.include?(month)
+
+        table[account.to_s.empty? ? '(no group)' : account][month] += seconds.to_i / 3600.0
+      end
+      rows = table.map { |account, by_month| { account: account, by_month: by_month, total: by_month.values.sum } }
+      { months: names, rows: rows.select { |r| r[:total].positive? }.sort_by { |r| -r[:total] } }
     end
   end
 

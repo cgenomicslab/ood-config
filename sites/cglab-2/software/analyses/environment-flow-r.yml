@@ -1,0 +1,23 @@
+# R for the portal's flow cytometry example (apps/flow-report), as a shared conda environment:
+# /opt/conda/envs/flow-r. Separate from the Python environment "analyses".
+# The job calls /opt/conda/envs/flow-r/bin/Rscript by its full path; nothing is activated.
+#
+# Only flowCore is needed beyond base R: the report uses base R graphics (pdf(), png()), so no
+# ggplot2, LaTeX or pandoc. flowCore brings cytolib, RProtoBufLib, Biobase, BiocGenerics and
+# S4Vectors with it (bioconda recipe bioconductor-flowcore, run dependencies).
+#
+# Checked on anaconda.org, 2026-11-28 (linux-64 builds):
+#   conda-forge/r-base                     4.5.3 (4.6.2 also exists; flowCore 2.24.0 needs >=4.5,<4.6)
+#   bioconda/bioconductor-flowcore         2.24.0  r45h55fe1e3_0  (Bioconductor 3.22)
+#   bioconda/bioconductor-cytolib          2.24.0  r45h55fe1e3_0
+#   bioconda/bioconductor-rprotobuflib     2.24.0  r45h55fe1e3_0
+# Install: see INSTALL-NOTES.md (conda create --prefix ... --override-channels -c conda-forge -c bioconda).
+# After the first install, keep what was installed:
+#   /opt/conda/bin/conda list --explicit --prefix /opt/conda/envs/flow-r > flow-r.lock.txt
+name: flow-r
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - r-base=4.5
+  - bioconductor-flowcore=2.24.0

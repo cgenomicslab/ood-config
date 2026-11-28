@@ -6,6 +6,12 @@ csrf_token=<%= SecureRandom.uuid %>
 
 port=$(find_port)
 
+# The address to listen on: the one the portal reaches this machine at, not all of them.
+# Exported, because the job script runs as a separate program. If the name does not resolve to
+# an IPv4 address, listen on all addresses rather than fail.
+bind_addr="$(getent ahostsv4 "${host}" | awk 'NR==1 {print $1}')"
+export bind_addr="${bind_addr:-0.0.0.0}"
+
 # One-time password for this session, checked by bin/auth.
 password="$(create_passwd 16)"
 export RSTUDIO_PASSWORD="${password}"

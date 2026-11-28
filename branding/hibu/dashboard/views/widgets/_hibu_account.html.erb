@@ -5,7 +5,7 @@
   queue    = HibuUsage.queue
   sessions = BatchConnect::Session.all.reject(&:completed?).length
 -%>
-<div class="card mb-4 hibu-card">
+<div class="card hibu-card hibu-side">
   <div class="card-header d-flex justify-content-between align-items-center">
     <span>My account</span>
     <span class="hibu-card-note"><%= info[:username] %><%= " · #{info[:slurm_accounts].join(', ')}" if info[:slurm_accounts].any? %></span>

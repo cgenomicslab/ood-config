@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# The job itself: check the input, then run the single-cell overview (singlecell_report.py, in
+# this folder) with the values from the form. Everything it prints goes to output.log in the
+# session folder. It writes status.txt (OK, or FAILED and a message for the user), which the
+# session card shows when the job has finished. Site-specific paths are marked SITE.
+<%-
+  require "shellwords"
+  input      = Shellwords.escape(context.sc_input.to_s.strip)
+  min_genes  = context.min_genes.to_s.strip
+  min_genes  = "200" unless min_genes.match?(/\A\d+\z/)
+  resolution = context.resolution.to_s.strip
+  resolution = "1.0" unless %w[0.4 1.0 2.0].include?(resolution)
+-%>
+
+# SITE: the shared environment with the software for the portal's analyses
+PYTHON=/opt/conda/envs/analyses/bin/python
+
+SESSION_DIR="$PWD"
+INPUT=<%= input %>
+INPUT="${INPUT/#\~/$HOME}"
+
+# fail <message>: say what went wrong in words the user can act on, record it for the card, stop.
+fail() {
+  echo "PROBLEM: $1"
+  printf 'FAILED\n%s\n' "$1" > "$SESSION_DIR/status.txt"
+  exit 1
+}
+
+echo "Single-cell overview, started $(date) on $(hostname)"
+[[ -x "$PYTHON" ]] || fail "The analysis software is not installed on this machine ($PYTHON). Please tell the portal administrators."
+[[ -n "$INPUT" ]] || fail "No input was given. Choose a Cell Ranger .h5 file or folder, or an .h5ad file."
+[[ -e "$INPUT" ]] || fail "'$INPUT' does not exist. Choose a Cell Ranger .h5 file or folder, or an .h5ad file."
+[[ -r "$INPUT" ]] || fail "You do not have permission to read '$INPUT'."
+mkdir -p "$results_dir" 2>/dev/null || fail "Could not create the results folder '$results_dir'. Choose a folder you can write to."
+
+# Use the CPUs the job was given, no more. Keep caches in the session folder, not in the shared
+# software folder or the home folder (numba compiles parts of the UMAP code on first use).
+export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-1}"
+export OPENBLAS_NUM_THREADS="$OMP_NUM_THREADS" MKL_NUM_THREADS="$OMP_NUM_THREADS"
+export NUMBA_NUM_THREADS="$OMP_NUM_THREADS"
+export NUMBA_CACHE_DIR="$SESSION_DIR/.cache/numba"
+export MPLCONFIGDIR="$SESSION_DIR/.cache/matplotlib"
+
+# -I: ignore the user's own Python settings and packages, so every run uses the same software.
+"$PYTHON" -I "$SESSION_DIR/singlecell_report.py" \
+  --input "$INPUT" \
+  --out "$results_dir" \
+  --status "$SESSION_DIR/status.txt" \
+  --min-genes <%= min_genes %> \
+  --resolution <%= resolution %> \
+  --job-id "${SLURM_JOB_ID:-}"
+rc=$?
+
+# The analysis writes status.txt itself; if it could not (it was killed, for example), say so here.
+if [[ ! -s "$SESSION_DIR/status.txt" ]]; then
+  fail "The analysis stopped before it finished (exit code $rc). If the log mentions memory ('oom' or 'Killed'), the sample is too large for this example."
+fi
+echo "Finished $(date) with exit code $rc"
+exit $rc

@@ -52,23 +52,9 @@
     return node;
   }
 
-  // Link to our Usage page, placed just before the palette menu.
-  function buildUsageLink(bar) {
-    if (document.getElementById('hibu-usage-link')) return;
-    var here = window.location.pathname;
-    var base = here.indexOf('/pun/sys/dashboard') === 0 ? '/pun/sys/dashboard' : null;
-    if (!base) return;                    // only on the dashboard's own pages
-    var item = el('div', { class: 'nav-item' });
-    var link = el('a', { id: 'hibu-usage-link', class: 'nav-link', href: base + '/custom/usage' }, 'Usage');
-    if (here.indexOf('/custom/usage') !== -1) link.setAttribute('aria-current', 'page');
-    item.appendChild(link);
-    bar.appendChild(item);
-  }
-
   function buildMenu() {
     var bar = document.getElementById('navbar');
     if (!bar || document.getElementById('hibu-pal')) return;
-    buildUsageLink(bar);
 
     var wrap = el('div', { id: 'hibu-pal', class: 'nav-item dropdown hibu-pal' });
     var toggle = el('button', {
@@ -164,7 +150,28 @@
     footer.insertBefore(block, last);
   }
 
-  function build() { buildMenu(); buildCredit(); }
+  // The "Start a session" form on the AI agent page: open the portal's terminal for the chosen
+  // tool and folder. The address pattern comes from the page (data-terminal, with TOOL in it).
+  function wireAgentForm() {
+    var form = document.getElementById('hibu-agent-form');
+    if (!form || form.getAttribute('data-wired')) return;
+    form.setAttribute('data-wired', '1');
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var tool = form.querySelector('input[name="tool"]:checked');
+      if (!tool) return;
+      var home = form.getAttribute('data-home') || '';
+      var folder = (form.querySelector('input[name="folder"]').value || '').trim();
+      if (folder === '~') folder = home;
+      else if (folder.indexOf('~/') === 0) folder = home + folder.slice(1);
+      else if (folder && folder.charAt(0) !== '/') folder = home + '/' + folder;
+      var url = form.getAttribute('data-terminal').replace('TOOL', encodeURIComponent(tool.value));
+      if (folder) url += folder.split('/').map(encodeURIComponent).join('/');
+      window.open(url, '_blank', 'noopener');
+    });
+  }
+
+  function build() { buildMenu(); buildCredit(); wireAgentForm(); }
 
   // 1. Before first paint.
   apply();

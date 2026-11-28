@@ -1,0 +1,74 @@
+---
+# The form users fill in to compare the cell types of two species.
+# Site-specific values (cluster name, folders) are marked SITE.
+# The defaults are the lab's Hydra / Nematostella pair, so pressing Launch without changing
+# anything works. CPUs, memory and time are fixed in submit.yml.erb.
+
+# SITE: must match a file in /etc/ood/config/clusters.d/
+cluster: "cglab2"
+
+attributes:
+  dataset_a:
+    label: "Species A: atlas (.h5ad)"
+    widget: path_selector
+    required: true
+    display: true
+    # SITE: example: Hydra vulgaris AEP, Cazet et al. 2023
+    value: "/data/storage.shared/Data/DBs/scRNAseq/Hydra_vulgaris/Cazet_2023_AEP/aepAtlasNonDub.h5ad"
+    directory: "/data/storage.shared/Data/DBs/scRNAseq"
+    favorites:
+      - "/data/storage.shared/Data/DBs/scRNAseq"
+      - "/data/storage.shared/Data/DBs/NeuroCompara"
+    file_pattern: "\\.h5ad$"
+    help: "An `.h5ad` file with raw counts and a column of cell-type labels."
+  label_a:
+    label: "Species A: column with the cell types"
+    widget: text_field
+    required: true
+    value: "curatedIdent"
+    help: "The name of the column in the atlas that holds the cell-type labels. If it is wrong, the report lists the columns there are."
+  dataset_b:
+    label: "Species B: atlas (.h5ad)"
+    widget: path_selector
+    required: true
+    display: true
+    # SITE: example: Nematostella vectensis, Cole et al. 2024 (GSE200198, rebuilt by NeuroCompara)
+    value: "/data/storage.shared/Data/DBs/scRNAseq/Nematostella_vectensis/Cole_2024/nematostella_GSE200198.h5ad"
+    directory: "/data/storage.shared/Data/DBs/scRNAseq"
+    favorites:
+      - "/data/storage.shared/Data/DBs/scRNAseq"
+      - "/data/storage.shared/Data/DBs/NeuroCompara"
+    file_pattern: "\\.h5ad$"
+  label_b:
+    label: "Species B: column with the cell types"
+    widget: text_field
+    required: true
+    value: "Partition_ID"
+  orthologs:
+    label: "One-to-one orthologues (table)"
+    widget: path_selector
+    required: true
+    # SITE: example: Hydra AEP / Nematostella NVE one-to-one pairs from NeuroCompara (OrthoFinder)
+    value: "/data/storage.shared/Data/DBs/NeuroCompara/derived/feature_maps/one_to_one_hydra_cazet_aep__nematostella_gse200198.csv"
+    directory: "/data/storage.shared/Data/DBs/NeuroCompara/derived/feature_maps"
+    file_pattern: "\\.(csv|tsv|txt)(\\.gz)?$"
+    help: |
+      A table with one pair of genes per row: species A gene, species B gene, with the same
+      gene names as in the atlases. Columns named `gene_a` and `gene_b` are used if present,
+      otherwise the first two columns. Genes that appear in more than one row are left out.
+  results_dir:
+    label: "Save results in"
+    widget: path_selector
+    # Folders only: with show_files false the picker lists no files, and "Select" takes the
+    # folder the user has opened.
+    show_files: false
+    value: "~/ondemand-results"
+    help: "Default `~/ondemand-results` (your home folder); each run makes its own folder in it, `<date>_species_<input>`."
+
+form:
+  - dataset_a
+  - label_a
+  - dataset_b
+  - label_b
+  - orthologs
+  - results_dir

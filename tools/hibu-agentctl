@@ -1,0 +1,332 @@
+#!/usr/bin/python3 -I
+"""hibu-agentctl: the root side of AI agent sessions on the agent machine.
+
+An agent session is a terminal session (tmux) with an AI agent program in it, running as the user
+on this machine, outside the job scheduler. Each one is a systemd unit hibu-agent@USER.service, so
+the system enforces what a session may use and for how long. Users cannot start such a unit
+themselves; they call this program through sudo (see the sudoers file installed with it), and it
+acts only on the caller's own session:
+
+    sudo hibu-agentctl start TOOL FOLDER    start my session
+    sudo hibu-agentctl renew                move the end of my session to DAYS from now
+    sudo hibu-agentctl stop                 stop my session
+
+Root only (used by the units and the install script):
+
+    hibu-agentctl reap                      stop sessions whose time is over (run by a timer)
+    hibu-agentctl stopped USER              record the end of a session (run by the unit)
+    hibu-agentctl unit                      print the unit file for the limits in the config
+
+Rules come from the [agents] section of /etc/hibu/limits.conf. State is under /run/hibu-agent
+(gone at reboot, like the sessions), history in /var/log/hibu-agent/history.jsonl.
+"""
+
+import configparser
+import fcntl
+import json
+import os
+import pwd
+import re
+import subprocess
+import sys
+import time
+
+CONFIG = "/etc/hibu/limits.conf"
+STATE_DIR = "/run/hibu-agent"
+HISTORY = "/var/log/hibu-agent/history.jsonl"
+DEFAULTS = {
+    "tools": "claude codex qwen opencode free",
+    "max_cpus": "2", "max_mem_gb": "4",
+    "days": "3",                # a session ends this long after its start or its last renewal
+    "max_total_days": "14",     # and never lives longer than this, renewed or not
+    "max_sessions": "0",        # sessions on this machine at once; 0 = no limit
+}
+USERNAME = re.compile(r"[a-z_][a-z0-9_.-]{0,63}")
+DAY = 86400
+
+
+def fail(message):
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+
+def config():
+    cfg = dict(DEFAULTS)
+    parser = configparser.ConfigParser()
+    parser.read(CONFIG)
+    if parser.has_section("agents"):
+        cfg.update(parser["agents"])
+    return cfg
+
+
+def unit(user):
+    return f"hibu-agent@{user}.service"
+
+
+def active(user):
+    """True while the session runs or is still starting."""
+    shown = subprocess.run(["systemctl", "show", unit(user), "-p", "ActiveState", "--value"],
+                           capture_output=True, text=True).stdout.strip()
+    return shown in ("active", "activating", "reloading")
+
+
+def state_path(user, kind):
+    return os.path.join(STATE_DIR, f"{user}.{kind}")
+
+
+def read_state(user):
+    try:
+        with open(state_path(user, "json")) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def write_file(path, text, mode, uid=0, gid=0):
+    tmp = f"{path}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    os.chown(tmp, uid, gid)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def record(event, user, **more):
+    os.makedirs(os.path.dirname(HISTORY), mode=0o755, exist_ok=True)
+    line = json.dumps({"time": int(time.time()), "event": event, "user": user, **more})
+    fd = os.open(HISTORY, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "a") as fh:
+        fh.write(line + "\n")
+
+
+def caller():
+    """The user who called this through sudo. Their own session is all they can act on."""
+    uid = os.environ.get("SUDO_UID", "")
+    if not uid.isdigit() or int(uid) == 0:
+        fail("Run this through sudo as an ordinary user.")
+    try:
+        entry = pwd.getpwuid(int(uid))
+    except KeyError:
+        fail("Unknown user.")
+    if not USERNAME.fullmatch(entry.pw_name):
+        fail(f"The user name '{entry.pw_name}' cannot be used for an agent session.")
+    return entry
+
+
+def as_user(entry, *command):
+    return subprocess.run(["runuser", "-u", entry.pw_name, "--", *command], capture_output=True, text=True)
+
+
+def start(tool, folder):
+    entry = caller()
+    user = entry.pw_name
+    cfg = config()
+    if tool not in cfg["tools"].split():
+        fail(f"'{tool}' is not one of the tools offered here: {cfg['tools']}.")
+    # The folder is checked with the user's own rights, never root's.
+    real = as_user(entry, "/usr/bin/realpath", "-e", "--", folder or entry.pw_dir)
+    path = real.stdout.rstrip("\n")
+    if real.returncode != 0 or not path.startswith("/") or any(ord(c) < 32 for c in path):
+        fail(f"The folder '{folder}' does not exist.")
+    if as_user(entry, "/usr/bin/test", "-d", path, "-a", "-x", path).returncode != 0:
+        fail(f"'{path}' is not a folder you can open.")
+
+    os.makedirs(STATE_DIR, mode=0o755, exist_ok=True)
+    with open(os.path.join(STATE_DIR, ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if active(user):
+            fail("You already have an agent session. Open it with: hibu agent")
+        limit = int(cfg["max_sessions"])
+        if limit > 0:
+            running = [u for u in session_users() if active(u)]
+            if len(running) >= limit:
+                fail(f"All {limit} agent sessions of this machine are in use. Try again later.")
+        now = int(time.time())
+        state = {"user": user, "tool": tool, "started": now,
+                 "expires": now + int(float(cfg["days"]) * DAY),
+                 "latest_end": now + int(float(cfg["max_total_days"]) * DAY), "renewals": 0}
+        write_file(state_path(user, "json"), json.dumps(state), 0o644)
+        # Read by the session itself, as the user. Not shown to others: it names the folder.
+        write_file(state_path(user, "start"), json.dumps({"tool": tool, "folder": path}), 0o600,
+                   entry.pw_uid, entry.pw_gid)
+        subprocess.run(["systemctl", "reset-failed", unit(user)], capture_output=True)
+        done = subprocess.run(["systemctl", "start", unit(user)], capture_output=True, text=True)
+        if done.returncode != 0 or not active(user):
+            for kind in ("json", "start"):
+                try:
+                    os.unlink(state_path(user, kind))
+                except OSError:
+                    pass
+            fail("The session could not be started. " + (done.stderr.strip() or "See: journalctl -u " + unit(user)))
+        record("start", user, tool=tool)
+    print(json.dumps(state))
+
+
+def renew():
+    user = caller().pw_name
+    state = read_state(user)
+    if not state or not active(user):
+        fail("You have no agent session.")
+    cfg = config()
+    state["expires"] = min(int(time.time()) + int(float(cfg["days"]) * DAY), state["latest_end"])
+    state["renewals"] = state.get("renewals", 0) + 1
+    write_file(state_path(user, "json"), json.dumps(state), 0o644)
+    if not active(user):                      # it ended while we were writing
+        try:
+            os.unlink(state_path(user, "json"))
+        except OSError:
+            pass
+        fail("You have no agent session.")
+    record("renew", user, expires=state["expires"])
+    print(json.dumps(state))
+
+
+def stop():
+    user = caller().pw_name
+    if not active(user):
+        fail("You have no agent session.")
+    note_reason(user, "stopped by the user")
+    subprocess.run(["systemctl", "stop", unit(user)], capture_output=True)
+    print(json.dumps({"stopped": user}))
+
+
+def note_reason(user, reason):
+    try:
+        write_file(state_path(user, "reason"), reason, 0o644)
+    except OSError:
+        pass
+
+
+def session_users():
+    try:
+        return sorted(name[:-5] for name in os.listdir(STATE_DIR) if name.endswith(".json"))
+    except OSError:
+        return []
+
+
+def root_only():
+    if os.geteuid() != 0 or os.environ.get("SUDO_UID", "0") != "0":
+        fail("This command is for the system only.")
+
+
+def reap():
+    """Stop every session whose time is over. Run by hibu-agent-reaper.timer."""
+    root_only()
+    now = time.time()
+    for user in session_users():
+        if not USERNAME.fullmatch(user):
+            continue
+        state = read_state(user)
+        if state and now - state.get("started", 0) < 120:
+            continue                           # just requested; give it time to come up
+        if not active(user):
+            stopped(user)                      # ended without the unit telling us; tidy up
+        elif state and now >= min(state["expires"], state["latest_end"]):
+            note_reason(user, "reached its maximum age" if now >= state["latest_end"] else "not renewed")
+            subprocess.run(["systemctl", "stop", unit(user)], capture_output=True)
+
+
+def stopped(user):
+    """Record the end of a session and clear its state. Run by the unit when it stops."""
+    root_only()
+    if not USERNAME.fullmatch(user):
+        fail("Bad user name.")
+    # Whoever takes the state file records the end; a second caller finds nothing to do.
+    claimed = state_path(user, "ending")
+    try:
+        os.rename(state_path(user, "json"), claimed)
+        with open(claimed) as fh:
+            state = json.load(fh)
+    except (OSError, ValueError):
+        state = None
+    try:
+        os.unlink(claimed)
+    except OSError:
+        pass
+    if not state:
+        return
+    shown = subprocess.run(["systemctl", "show", unit(user), "-p", "CPUUsageNSec", "-p", "MemoryPeak"],
+                           capture_output=True, text=True).stdout
+    values = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+
+    def number(key):
+        return int(values[key]) if values.get(key, "").isdigit() else None
+
+    cpu, peak = number("CPUUsageNSec"), number("MemoryPeak")
+    try:
+        with open(state_path(user, "reason")) as fh:
+            reason = fh.read().strip()
+    except OSError:
+        reason = ("reached its maximum age" if time.time() >= state.get("latest_end", float("inf"))
+                  else "the agent or its terminal ended")
+    record("stop", user, tool=state.get("tool"), started=state.get("started"), reason=reason,
+           cpu_seconds=round(cpu / 1e9) if cpu is not None else None,
+           peak_memory_mb=round(peak / 1048576) if peak is not None else None)
+    for kind in ("start", "reason"):
+        try:
+            os.unlink(state_path(user, kind))
+        except OSError:
+            pass
+
+
+def unit_file():
+    cfg = config()
+    return f"""# Installed by install-agents.sh from the [agents] section of {CONFIG}. Do not edit here:
+# change the config and run the install script again.
+[Unit]
+Description=HIBU agent session of %i
+
+[Service]
+Type=forking
+User=%i
+# A login shell, so that the session has the user's own PATH (their agent programs and settings).
+ExecStart=/bin/bash -lc 'exec /usr/local/bin/hibu agent-run'
+ExecStopPost=+/usr/local/sbin/hibu-agentctl stopped %i
+# The session's terminal socket lives here: /run/hibu-agent-sessions/USER, the user's only.
+RuntimeDirectory=hibu-agent-sessions/%i
+RuntimeDirectoryMode=0700
+# The session is the terminal program: when it ends, the unit ends, and anything left is cleaned up.
+PIDFile=/run/hibu-agent-sessions/%i/tmux.pid
+Environment=TERM=xterm-256color LANG=C.UTF-8
+# What the session, and everything the agent runs on this machine, may use together.
+CPUQuota={int(float(cfg['max_cpus']) * 100)}%
+MemoryMax={int(float(cfg['max_mem_gb']) * 1024)}M
+MemorySwapMax=0
+TasksMax=1024
+# A backstop an hour after the maximum age. Both that and the shorter, renewable limit are kept
+# by hibu-agentctl, which also records why a session ended.
+RuntimeMaxSec={int(float(cfg['max_total_days']) * DAY) + 3600}
+# Keep everything inside this unit's limits: without the user's own service manager in reach, the
+# terminal program cannot move its windows out of the unit, and the agent cannot start services.
+UnsetEnvironment=XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+InaccessiblePaths=-/run/user -/run/docker.sock -/var/run/docker.sock
+KillMode=control-group
+SendSIGHUP=yes
+TimeoutStopSec=20
+Restart=no
+"""
+
+
+def main():
+    args = sys.argv[1:]
+    if os.geteuid() != 0:
+        fail("Run this with sudo.")
+    if args[:1] == ["start"] and len(args) == 3:
+        start(args[1], args[2])
+    elif args == ["renew"]:
+        renew()
+    elif args == ["stop"]:
+        stop()
+    elif args == ["reap"]:
+        reap()
+    elif args[:1] == ["stopped"] and len(args) == 2:
+        stopped(args[1])
+    elif args == ["unit"]:
+        sys.stdout.write(unit_file())
+    else:
+        fail(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()

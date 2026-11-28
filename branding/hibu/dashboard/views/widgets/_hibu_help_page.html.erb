@@ -1,0 +1,65 @@
+<%# The Help page (custom page "help"), in two parts kept apart on purpose: this portal, and the
+    cluster behind it, which is run by the Bioinformatics Unit. Contacts come from
+    /etc/hibu/site.conf ([help:portal], [help:cluster]). %>
+<%-
+  contacts = HibuUsage.help_contacts
+  portal   = contacts[:portal] || {}
+  cluster  = contacts[:cluster] || {}
+  sessions = BatchConnect::Session.all.reject(&:completed?).map { |s| "#{s.title} (job #{s.job_id})" }
+  body     = HibuUsage.help_mail_body(request.host, sessions)
+-%>
+<h1 class="h3 mb-3">Help</h1>
+<div class="row">
+  <div class="col-md-6">
+    <div class="card mb-4 hibu-card">
+      <div class="card-header">HIBU OnDemand · this portal</div>
+      <div class="card-body">
+        <p>For the pages and apps you see here.</p>
+        <ul class="mb-3">
+          <li><strong>Start an app.</strong> Choose Jupyter, RStudio, VS Code or Desktop from <em>Apps</em>, set the hours,
+            CPUs and memory, and press Launch. It runs as a job on the cluster; when it is ready, press Connect.
+            Find it again under <em>My HIBU, My sessions</em>.</li>
+          <li><strong>When a session ends,</strong> unsaved work in it is lost. Save to your folders, not inside the app.</li>
+          <li><strong>Files.</strong> <em>Files</em> opens your folders: upload, download, edit, move.
+            <%= link_to 'Where to keep what', custom_pages_path(page_code: 'data') %>.</li>
+          <li><strong>AI agent.</strong> <%= link_to 'The AI agent page', custom_pages_path(page_code: 'agent') %> starts an
+            agent in one of your folders. It keeps running when you close the browser, ends after a few days unless
+            you renew it, and needs your own account with the tool.</li>
+          <li><strong>Usage.</strong> <%= link_to 'The Usage page', custom_pages_path(page_code: 'usage') %> shows your jobs,
+            how much of what you reserved you used, and the totals per group.</li>
+          <li><strong>A page looks stuck or outdated.</strong> <em>Help, Restart Web Server</em> reloads your part of the
+            portal. Your jobs and sessions are not affected.</li>
+        </ul>
+        <%- if portal[:address] -%>
+          <p class="mb-0">Problems with the portal:
+            <%= mail_to portal[:address], portal[:address], subject: "HIBU OnDemand (#{request.host}): problem report", body: body %></p>
+        <%- end -%>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-6">
+    <div class="card mb-4 hibu-card">
+      <div class="card-header">HIBU · the cluster</div>
+      <div class="card-body">
+        <p>For your account, storage and quotas, the scheduler and its rules, and software on the cluster.
+          The cluster is run by the Bioinformatics Unit.</p>
+        <%- if cluster[:url] -%>
+          <p><%= link_to 'HIBU user guide', cluster[:url], target: '_blank', rel: 'noopener' %>: accounts, storage,
+            submitting jobs, good practice.</p>
+        <%- end -%>
+        <%- if cluster[:address] -%>
+          <p class="mb-0">Questions about the cluster:
+            <%= mail_to cluster[:address], cluster[:address], subject: 'HIBU: question', body: body %></p>
+        <%- end -%>
+      </div>
+    </div>
+    <div class="card mb-4 hibu-card">
+      <div class="card-header">Which one?</div>
+      <div class="card-body">
+        <p class="mb-0">If a job fails, waits long, or you are out of space, it is the cluster. If a page of this
+          portal shows an error, an app does not open, or a button does nothing, it is the portal. If you cannot
+          tell, write to the portal's address and say what you did.</p>
+      </div>
+    </div>
+  </div>
+</div>

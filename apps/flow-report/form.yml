@@ -1,0 +1,59 @@
+---
+# The form users fill in to start a flow cytometry report.
+# Site-specific values (cluster name, folders) are marked SITE.
+# The defaults point at an example file, so pressing Launch without changing anything works.
+# The CPUs, memory and time are fixed in submit.yml.erb, so they are not asked here.
+
+# SITE: must match a file in /etc/ood/config/clusters.d/
+cluster: "cglab2"
+
+attributes:
+  fcs_input:
+    label: "FCS file, or a folder of FCS files"
+    widget: path_selector
+    required: true
+    # Shown on the session card, so people can tell their runs apart.
+    display: true
+    # SITE: the example file, installed with the app (see INSTALL-NOTES.md)
+    value: "/opt/hibu/examples/flow/sample.fcs"
+    # SITE: where the file picker opens, and the shortcuts on its left
+    directory: "/data/storage.shared/Data"
+    favorites:
+      - "/opt/hibu/examples/flow"
+      - "/data/storage.shared/Data"
+    # Only .fcs files are listed; folders are always listed. "Select" takes the file clicked
+    # last, or else the folder that is open, so a folder of .fcs files can be chosen too.
+    # The picker only guides: the text box accepts any path, and the job script checks it.
+    file_pattern: "\\.(fcs|FCS)$"
+    help: |
+      One `.fcs` file, or a folder: then every `.fcs` file directly in it is analysed (at most 100).
+      The default is an example: dendritic cells (CD1a, CD83, CD11b), FACSCanto II.
+  fsc_min:
+    label: "Debris cut-off on FSC-A (optional)"
+    widget: number_field
+    min: 0
+    step: 1
+    help: |
+      Events with a lower FSC-A are dropped as debris. Leave empty and the analysis finds the
+      dip between debris and cells by itself; the report shows where it put it.
+  marker_gates:
+    label: "Estimate a positive / negative cut-off for each marker"
+    widget: check_box
+    value: "1"
+    help: |
+      Placed at the dip between the two largest peaks of each marker. This is an estimate, not a
+      gate set from controls (FMO, unstained); with one peak, no cut-off is given.
+  results_dir:
+    label: "Save results in"
+    widget: path_selector
+    # Folders only: with show_files false the picker lists no files, and "Select" takes the
+    # folder the user has opened.
+    show_files: false
+    value: "~/ondemand-results"
+    help: "Default `~/ondemand-results` (your home folder); each run makes its own folder in it, `<date>_flow_<input>`."
+
+form:
+  - fcs_input
+  - fsc_min
+  - marker_gates
+  - results_dir

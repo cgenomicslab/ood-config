@@ -6,7 +6,7 @@
 # The address users type. The login service is tied to it.
 servername: 139.91.66.55
 
-# HTTPS with a self-signed certificate (created by step3-configure.sh). Port 80 redirects to 443.
+# HTTPS with a self-signed certificate (created by apply-portal-config.sh). Port 80 redirects to 443.
 ssl:
   - 'SSLCertificateFile "/etc/ssl/certs/ood-cglab-2.crt"'
   - 'SSLCertificateKeyFile "/etc/ssl/private/ood-cglab-2.key"'
@@ -26,7 +26,7 @@ node_uri: '/node'
 rnode_uri: '/rnode'
 
 # Secret used to encrypt login session cookies. The real value is not kept in this repo:
-# step3-configure.sh generates it once into /etc/ood/oidc_crypto_passphrase (root only)
+# apply-portal-config.sh generates it once into /etc/ood/oidc_crypto_passphrase (root only)
 # and substitutes it here when installing the file.
 oidc_crypto_passphrase: "@OIDC_CRYPTO_PASSPHRASE@"
 
@@ -34,7 +34,7 @@ oidc_crypto_passphrase: "@OIDC_CRYPTO_PASSPHRASE@"
 # Only members of the LDAP group "cglab" can log in.
 # The LDAP connection is not encrypted, as for the other lab clients.
 dex:
-  # The login page: our theme (branding/hibu/login-theme, linked in by apply-portal-config.sh)
+  # The login page: our theme (branding/hibu/login-theme, copied in by apply-portal-config.sh)
   # and the texts shown on it.
   frontend:
     theme: hibu
