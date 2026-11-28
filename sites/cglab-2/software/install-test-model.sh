@@ -46,7 +46,6 @@ PARALLEL=1
 THREADS=4
 CPUS="12-15"
 MEM_MAX="7G"
-MEM_HIGH="6656M"
 PROMPT_CACHE_MB=512
 IDLE_SECONDS=900
 
@@ -75,13 +74,14 @@ trap 'rm -rf "$WORK"' EXIT
 
 # Not on a busy or short machine: the model needs about 6.5 GB once loaded.
 avail_gb=$(( $(awk '/MemAvailable/ {print $2}' /proc/meminfo) / 1048576 ))
-if [ "$avail_gb" -lt 8 ] && [ "${FORCE:-}" != "1" ]; then
+# (Not asked when the model is already running: its own memory is then counted as in use.)
+if [ "$avail_gb" -lt 8 ] && [ "${FORCE:-}" != "1" ] && ! systemctl is-active --quiet hibu-model.service; then
     echo "Only $avail_gb GB of memory is available now; the model needs about 6.5 GB."
     echo "Run again when the machine is quieter, or with FORCE=1 to go ahead."
     exit 1
 fi
 free_disk_gb=$(( $(df --output=avail -k /var/lib | tail -1) / 1048576 ))
-[ "$free_disk_gb" -ge 5 ] || { echo "Less than 5 GB free on /var/lib."; exit 1; }
+[ -f "$DATA/$MODEL_FILE" ] || [ "$free_disk_gb" -ge 5 ] || { echo "Less than 5 GB free on /var/lib."; exit 1; }
 
 echo "== 1/4 llama.cpp $LLAMA_BUILD"
 if [ -x "$OPT/$LLAMA_BUILD/llama-server" ]; then
@@ -95,14 +95,18 @@ else
     server="$(find "$WORK/llama" -type f -name llama-server | head -1)"
     [ -n "$server" ] || { echo "llama-server is not in the archive."; exit 1; }
     install -d -m 755 "$OPT"
-    cp -a "$(dirname "$server")" "$OPT/$LLAMA_BUILD"
-    chown -R root:root "$OPT/$LLAMA_BUILD"
-    chmod -R go-w "$OPT/$LLAMA_BUILD"
+    # Copied under a temporary name and renamed, so an interrupted run leaves nothing half-installed.
+    rm -rf "$OPT/$LLAMA_BUILD" "$OPT/.$LLAMA_BUILD.tmp"
+    cp -a "$(dirname "$server")" "$OPT/.$LLAMA_BUILD.tmp"
+    chown -R root:root "$OPT/.$LLAMA_BUILD.tmp"
+    chmod -R go-w "$OPT/.$LLAMA_BUILD.tmp"
+    mv "$OPT/.$LLAMA_BUILD.tmp" "$OPT/$LLAMA_BUILD"
 fi
 ln -sfn "$OPT/$LLAMA_BUILD" "$OPT/current"
-if ldd "$OPT/current/llama-server" | grep -q 'not found'; then
-    ldd "$OPT/current/llama-server" | grep 'not found'
-    echo "llama-server is missing the libraries above."; exit 1
+missing="$(ldd "$OPT/current/llama-server" 2>&1 | grep 'not found' || true)"
+if [ -n "$missing" ] || [ ! -x "$OPT/current/llama-server" ]; then
+    echo "$missing"
+    echo "llama-server is not there or is missing the libraries above."; exit 1
 fi
 
 echo "== 2/4 Model $MODEL_FILE (3.0 GB)"
@@ -151,7 +155,6 @@ CPUQuota=$((THREADS * 100))%
 CPUWeight=20
 Nice=10
 IOWeight=20
-MemoryHigh=$MEM_HIGH
 MemoryMax=$MEM_MAX
 MemorySwapMax=0
 TasksMax=64

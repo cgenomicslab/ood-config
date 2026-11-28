@@ -118,7 +118,7 @@ Jobs submitted through `hibu` have names starting with `hibu-`, so they can be t
 `install-software.sh` installs four agent programs for everyone, `claude` (Claude Code), `codex` (OpenAI Codex),
 `qwen` (Qwen Code) and `opencode` (OpenCode), and puts `hibu` on the path. `hibu setup` connects `hibu` to the agents through each
 agent's own `mcp add` command; each user runs it once, and an agent session does it for its own tool the first
-time. OpenCode is not connected automatically yet. The matching VS Code extensions (Claude Code, Codex, Qwen
+time. The matching VS Code extensions (Claude Code, Codex, Qwen
 Code Companion, Continue, Cline) are in the open extension registry that the browser VS Code uses.
 
 **Agent sessions.** An agent is not a compute job: it uses little itself and should outlive a browser tab. So it
@@ -140,7 +140,7 @@ installs the pieces. From a terminal the same is `hibu agent`, `hibu agent --ren
 can, they are a guardrail. An agent can also be used inside a VS Code session, where it ends with the session.
 
 **From your own computer.** `hibu remote add NAME HOST` makes a cluster's job tools available to the agents on
-your laptop or another server: it registers a tool server `hibu-NAME` in Claude Code, Codex and Qwen Code whose calls
+your laptop or another server: it registers a tool server `hibu-NAME` in Claude Code, Codex, Qwen Code and OpenCode whose calls
 are passed to `hibu mcp` on the cluster over SSH. Only `hibu` is needed on both sides (on the cluster it can live
 in your own `~/bin`; then add `--hibu bin/hibu`, a path from your home there). Linux and macOS only. For a host
 with a port or other SSH options, make an entry in `~/.ssh/config` and use its name. A cluster that asks for a password and a one-time code is logged

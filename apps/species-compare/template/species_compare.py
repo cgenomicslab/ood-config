@@ -89,11 +89,17 @@ class Atlas:
         index_key = var.attrs.get("_index", "_index")
         self.genes = np.asarray(read_elem(var[index_key])).astype(str)
 
-        # Raw counts: a 'counts' layer if there is one, else X.
+        # Raw counts: a 'counts' layer if there is one, else the saved raw matrix when it has the
+        # same genes as X, else X.
         self.source = "X"
         elem = f["X"]
         if "layers" in f and "counts" in f["layers"]:
             elem, self.source = f["layers"]["counts"], "layers/counts"
+        elif "raw" in f and "X" in f["raw"] and "var" in f["raw"]:
+            raw_var = f["raw"]["var"]
+            raw_genes = np.asarray(read_elem(raw_var[raw_var.attrs.get("_index", "_index")])).astype(str)
+            if len(raw_genes) == len(self.genes) and (raw_genes == self.genes).all():
+                elem, self.source = f["raw"]["X"], "raw/X"
         if isinstance(elem, h5py.Dataset):
             self.matrix, self.kind = elem, "dense"
         else:

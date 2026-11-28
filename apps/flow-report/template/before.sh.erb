@@ -11,6 +11,13 @@
 results_parent=<%= Shellwords.escape(parent) %>
 results_parent="${results_parent/#\~/$HOME}"
 [[ -z "$results_parent" ]] && results_parent="$HOME/ondemand-results"
+# A path that does not start at / is taken from the home folder. A few characters would break the
+# links to the results on the session card; with one of them the default folder is used instead.
+[[ "$results_parent" != /* ]] && results_parent="$HOME/$results_parent"
+if [[ "$results_parent" == *[\#\?:\"\']* || "$results_parent" == *$'\n'* ]]; then
+  echo "The results folder '$results_parent' contains a character that cannot be used here (# ? : or a quote); using $HOME/ondemand-results."
+  results_parent="$HOME/ondemand-results"
+fi
 
 # Name of the run folder: date, analysis, input name (letters, digits, . _ - only).
 input_name="$(basename -- <%= Shellwords.escape(input) %>)"

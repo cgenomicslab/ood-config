@@ -4,7 +4,7 @@
 # It can be run again; each part is skipped if already installed.
 #
 # What it installs:
-#   A. Shared conda          Miniforge in /opt/conda, with three environments:
+#   A. Shared conda          Miniforge in /opt/conda, with these environments:
 #                              /opt/conda/envs/jupyter      JupyterLab for the Jupyter app
 #                              /opt/conda/envs/websockify   web bridge for remote desktops
 #                              /opt/conda/envs/bio          everyday command-line tools (samtools, bcftools,
@@ -116,6 +116,7 @@ if [ -s /opt/hibu/examples/flow/sample.fcs ]; then
     echo "/opt/hibu/examples/flow/sample.fcs already exists, keeping it."
 else
     git clone -q --depth 1 https://github.com/cgenomicslab/flow "$WORK/flow" \
+        && [ -f "$WORK/flow/data/sample.fcs" ] && [ ! -L "$WORK/flow/data/sample.fcs" ] \
         && install -d -m 755 /opt/hibu/examples/flow \
         && install -m 644 "$WORK/flow/data/sample.fcs" /opt/hibu/examples/flow/sample.fcs \
         || echo "WARNING: could not install the flow example file."

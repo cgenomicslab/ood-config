@@ -14,7 +14,7 @@ attributes:
     required: true
     # Shown on the session card, so people can tell their runs apart.
     display: true
-    # SITE: the example file, installed with the app (see INSTALL-NOTES.md)
+    # SITE: the example file, installed with the app (install-software.sh puts it there)
     value: "/opt/hibu/examples/flow/sample.fcs"
     # SITE: where the file picker opens, and the shortcuts on its left
     directory: "/data/storage.shared/Data"

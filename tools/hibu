@@ -513,7 +513,7 @@ AGENTS = {
                "remove": ["codex", "mcp", "remove", "{name}"]},
     "qwen":   {"name": "Qwen Code", "add": ["qwen", "mcp", "add", "--scope", "user", "{name}"],
                "remove": ["qwen", "mcp", "remove", "--scope", "user", "{name}"]},
-    # OpenCode 1.19 writes the server into ~/.config/opencode/opencode.json and replaces an entry of
+    # OpenCode 1.19 writes the server into ~/.config/opencode/opencode.jsonc and replaces an entry of
     # the same name; it has no command to remove one.
     "opencode": {"name": "OpenCode", "add": ["opencode", "mcp", "add", "{name}", "--"], "remove": None},
 }
@@ -537,7 +537,7 @@ AGENT_TOOLS = {
 MODEL_PROVIDER = "hibu"
 
 
-def model_slot(check=False):
+def model_slot(check=False, timeout=4):
     """The model this site offers to agents without an account ([model] in site.conf), or None.
     With check, the endpoint is asked for its models (a network call, a few seconds at most):
     None if it does not answer, and "model = auto" becomes the first model it lists."""
@@ -555,7 +555,7 @@ def model_slot(check=False):
     if check:
         import urllib.request
         try:
-            with urllib.request.urlopen(endpoint + "/models", timeout=4) as r:
+            with urllib.request.urlopen(endpoint + "/models", timeout=timeout) as r:
                 listed = [d["id"] for d in json.load(r)["data"]]
         except Exception:
             return None
@@ -652,6 +652,7 @@ def _describe(state, mine=False):
     if mine:
         start = _read_json(AGENT_STATE_DIR / f"{state['user']}.start") or {}
         row["folder"] = start.get("folder")
+        row["agent_running"] = _agent_alive(state["user"], state["tool"])
     return row
 
 
@@ -692,7 +693,7 @@ def agent_sessions(days=30):
                for t in sorted(totals.values(), key=lambda t: -t["hours"])]
     return {"sessions": rows, "mine": agent_status(), "days": days, "ended_sessions_by_user": history,
             "rules": agent_rules(),
-            "tools": [{"id": k, "name": v["name"], "needs": v["needs"], "installed": bool(shutil.which(v["program"]))}
+            "tools": [{"id": k, "name": v["name"], "needs": v["needs"], "installed": _tool_available(v)}
                       for k, v in agent_tools().items()]}
 
 
@@ -706,6 +707,27 @@ def agent_rules():
         if parser.has_section("agents"):
             rules.update({k: v for k, v in parser["agents"].items() if k in rules})
     return rules
+
+
+def _tool_available(tool):
+    """Whether a tool can be started now: its program is installed and, for the site's own model,
+    the model answers (a quick check; a model that is not running refuses at once)."""
+    if not shutil.which(tool["program"]):
+        return False
+    return bool(model_slot(check=True, timeout=0.7)) if tool.get("site_model") else True
+
+
+def _agent_alive(user, tool_id):
+    """Whether the agent program is still running in the session, or only the shell is left."""
+    program = agent_tools().get(tool_id, {}).get("program")
+    if not program:
+        return None
+    pane = subprocess.run(["tmux", "-S", str(_socket(user)), "display-message", "-p", "-t", "agent", "#{pane_pid}"],
+                          capture_output=True, text=True).stdout.strip()
+    if not pane.isdigit():
+        return None
+    children = subprocess.run(["ps", "-o", "args=", "--ppid", pane], capture_output=True, text=True).stdout
+    return any(program in line.split() or f"/{program}" in line for line in children.splitlines())
 
 
 def agent_start(tool, workdir=None):
@@ -763,13 +785,23 @@ def agent_run():
     env, slot = model_session(tool)
     if slot:
         lines.insert(1, f"Model: {slot['label']} ({slot['model']}, no account). It can take minutes to answer.")
-    banner = "printf '%s\\n' " + " ".join(shlex.quote(line) for line in lines) + " ''"
-    after = ("printf '\\n%s\\n' "
-             + shlex.quote("The agent has ended. This is a shell in the same session; type exit to end the session."))
-    command = f"{banner}; {shlex.quote(program)}; {after}; exec bash -l"
-    setenv = [part for k, v in env.items() for part in ("-e", f"{k}={v}")]
-    done = subprocess.run(["tmux", "-S", str(_socket(user)), "new-session", "-d", "-s", "agent", "-c", folder,
-                           *setenv, command], capture_output=True, text=True)
+    # What the session runs is written to a file only the user can read, and not put on a command
+    # line: command lines are visible to everyone on the machine, and this names the folder.
+    after = "The agent has ended. This is a shell in the same session; type exit to end the session."
+    launcher = _socket(user).parent / "session.sh"
+    script = ["#!/bin/bash"]
+    script += [f"export {k}={shlex.quote(v)}" for k, v in env.items()]
+    script += [f"cd {shlex.quote(folder)} || cd",
+               "printf '%s\\n' " + " ".join(shlex.quote(line) for line in lines) + " ''",
+               shlex.quote(program),
+               "printf '\\n%s\\n' " + shlex.quote(after),
+               "exec bash -l"]
+    fd = os.open(launcher, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
+    with os.fdopen(fd, "w") as fh:
+        fh.write("\n".join(script) + "\n")
+    # Run through bash: the folder under /run does not allow programs to be started from it.
+    done = subprocess.run(["tmux", "-S", str(_socket(user)), "new-session", "-d", "-s", "agent",
+                           f"exec /bin/bash {shlex.quote(str(launcher))}"], capture_output=True, text=True)
     if done.returncode != 0:
         raise HibuError(done.stderr.strip() or "tmux could not start the session.")
     # Tell the system which process is the session, so the unit ends when the terminal program does.

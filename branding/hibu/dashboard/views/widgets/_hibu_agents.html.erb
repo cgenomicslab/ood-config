@@ -8,7 +8,11 @@
   <div class="card-header">AI agent</div>
   <div class="card-body">
     <%- if mine -%>
-      <div><strong><%= mine['tool'] %></strong> is running</div>
+      <%- if mine['agent_running'] == false -%>
+        <div>Session open; <strong><%= mine['tool'] %></strong> has ended</div>
+      <%- else -%>
+        <div><strong><%= mine['tool'] %></strong> is running</div>
+      <%- end -%>
       <div class="small text-muted"><%= mine['folder'] %></div>
       <div class="small mt-1">Ends <%= mine['ends'] %> (<%= mine['time_left'] %> left)</div>
     <%- else -%>

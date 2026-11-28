@@ -8,10 +8,10 @@
 #
 # Checked on anaconda.org, 2026-11-28 (linux-64 builds):
 #   conda-forge/r-base                     4.5.3 (4.6.2 also exists; flowCore 2.24.0 needs >=4.5,<4.6)
-#   bioconda/bioconductor-flowcore         2.24.0  r45h55fe1e3_0  (Bioconductor 3.22)
+#   bioconda/bioconductor-flowcore         2.24.0  r45h55fe1e3_0  
 #   bioconda/bioconductor-cytolib          2.24.0  r45h55fe1e3_0
 #   bioconda/bioconductor-rprotobuflib     2.24.0  r45h55fe1e3_0
-# Install: see INSTALL-NOTES.md (conda create --prefix ... --override-channels -c conda-forge -c bioconda).
+# Install: sites/cglab-2/software/install-software.sh (conda create --prefix ... --override-channels -c conda-forge -c bioconda).
 # After the first install, keep what was installed:
 #   /opt/conda/bin/conda list --explicit --prefix /opt/conda/envs/flow-r > flow-r.lock.txt
 name: flow-r

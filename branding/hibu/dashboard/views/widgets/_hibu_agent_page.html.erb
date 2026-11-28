@@ -38,6 +38,10 @@
     <div class="card-header">My session</div>
     <div class="card-body">
       <div><strong><%= mine['tool'] %></strong> in <%= mine['folder'] %></div>
+      <%- if mine['agent_running'] == false -%>
+        <div class="text-warning-emphasis">The agent has ended; the session is still open with a shell in it.
+          Open it to start the agent again, or stop the session.</div>
+      <%- end -%>
       <div class="small text-muted">Started <%= mine['started'] %></div>
       <div class="mt-2">Ends <strong><%= mine['ends'] %></strong> (<%= mine['time_left'] %> left).
         It can be renewed until <%= mine['can_renew_until'] %>.</div>
@@ -61,7 +65,7 @@
                      value="<%= tool['id'] %>" <%= 'checked' if tool.equal?(first) %> <%= 'disabled' unless tool['installed'] %>>
               <label class="form-check-label" for="hibu-tool-<%= tool['id'] %>">
                 <strong><%= tool['name'] %></strong>
-                <span class="text-muted small">· needs <%= tool['needs'] %><%= ' · not installed here' unless tool['installed'] %></span>
+                <span class="text-muted small">· needs <%= tool['needs'] %><%= ' · not available now' unless tool['installed'] %></span>
               </label>
             </div>
           <%- end -%>

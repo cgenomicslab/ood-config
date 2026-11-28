@@ -7,7 +7,7 @@
 # and newer 1.12.x / 1.13.0; conda-forge/anndata has 0.12.x up to 0.12.19 and 0.13.x. The scripts
 # work with anndata 0.10 to 0.12 (anndata.io or anndata.experimental). scanpy 1.11.5 with
 # anndata 0.12 is the pair chosen here; the newer series are untested with these scripts.
-# Install: see INSTALL-NOTES.md (conda create --prefix ... --override-channels -c conda-forge -c bioconda).
+# Install: sites/cglab-2/software/install-software.sh (conda create --prefix ... --override-channels -c conda-forge -c bioconda).
 # After the first install, keep what was installed:
 #   /opt/conda/bin/conda list --explicit --prefix /opt/conda/envs/analyses > analyses.lock.txt
 name: analyses
