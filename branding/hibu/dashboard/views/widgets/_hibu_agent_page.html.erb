@@ -52,7 +52,7 @@
       <div class="mt-2">Ends <strong><%= mine['ends'] %></strong> (<%= mine['time_left'] %> left).
         It can be renewed until <%= mine['can_renew_until'] %>.</div>
     </div>
-    <div class="card-footer d-flex gap-3">
+    <div class="card-footer d-flex flex-wrap gap-3">
       <%= link_to 'Open the session', HibuUsage.agent_terminal, class: 'btn btn-primary btn-sm', target: '_blank', rel: 'noopener' %>
       <%= link_to 'Renew', custom_pages_path(page_code: 'agent', do: 'renew', code: code), class: 'btn btn-outline-secondary btn-sm' %>
       <%= link_to 'Stop', custom_pages_path(page_code: 'agent', do: 'stop', code: code), class: 'btn btn-outline-danger btn-sm',
@@ -107,12 +107,12 @@
   <%- else -%>
     <div class="table-responsive">
       <table class="table table-sm mb-0">
-        <thead><tr><th>User</th><th>Tool</th><th>Started</th><th>Ends</th><th>Time left</th></tr></thead>
+        <thead><tr><th>User</th><th>Tool</th><th class="d-none d-sm-table-cell">Started</th><th>Ends</th><th>Time left</th></tr></thead>
         <tbody>
           <%- sessions.each do |s| -%>
             <tr>
               <td><%= s['user'] %><%= ' (me)' if s['mine'] %></td><td><%= s['tool'] %></td>
-              <td><%= s['started'] %></td><td><%= s['ends'] %></td><td><%= s['time_left'] %></td>
+              <td class="text-nowrap d-none d-sm-table-cell"><%= s['started'] %></td><td class="text-nowrap"><%= s['ends'] %></td><td class="text-nowrap"><%= s['time_left'] %></td>
             </tr>
           <%- end -%>
         </tbody>

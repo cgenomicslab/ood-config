@@ -386,3 +386,42 @@ progress.hibu-session-time::-moz-progress-bar { background: var(--h-accent); }
 
 /* ---- The top bar stays in view while the page scrolls ------------------------------------------- */
 body > header { position: sticky; top: 0; z-index: 1030; }
+
+/* ---- Phones ------------------------------------------------------------------------------
+   Found by rendering every page at 360, 390 and 430 px. */
+/* My sessions: no room for the time bar; name, state and time left share the line. */
+@media (max-width: 575.98px) {
+  .hibu-sessions .hibu-session { grid-template-columns: 0.6rem minmax(0, 1fr) auto auto; }
+  .hibu-sessions .hibu-session-time { display: none; }
+}
+/* Usage: a long job name wraps instead of widening the table; the share is a number only. */
+.hibu-job-name { min-width: 9rem; max-width: 16rem; overflow-wrap: anywhere; }
+@media (max-width: 575.98px) {
+  .hibu-groups .hibu-share { min-width: 0; }
+  .hibu-groups .hibu-share progress { display: none; }
+}
+/* Tables that sit directly in a card: the same side padding as the card's header. */
+.hibu-card > .table-responsive > .table > * > tr > :first-child { padding-left: 1rem; }
+.hibu-card > .table-responsive > .table > * > tr > :last-child { padding-right: 1rem; }
+/* Data and storage: long paths may break; the column with sentences stays readable. */
+.hibu-card .table td > a { overflow-wrap: anywhere; }
+.hibu-path { overflow-wrap: anywhere; min-width: 7rem; }
+.hibu-prose { min-width: 11rem; }
+/* Text fields: an iPhone zooms the page when a field with text under 16px takes the focus. */
+@media (max-width: 767.98px) {
+  .form-control, .form-select { font-size: 16px; }
+}
+/* The cards of the right-hand column are compact for a narrow column; full width on a phone
+   they get normal sizes. */
+@media (max-width: 767.98px) {
+  .hibu-side { font-size: 1rem; }
+  .hibu-side .hibu-figure-label, .hibu-side .hibu-share,
+  .hibu-side > .card-header .hibu-card-note, .hibu-side > .card-header .hibu-card-link,
+  .hibu-side > .card-footer { font-size: 0.875rem; }
+  .hibu-side > .card-footer { padding: 0.6rem 0.7rem; }
+}
+/* Touch screens: small buttons tall enough for a finger. */
+@media (pointer: coarse) {
+  #main_container .btn-sm { padding: 0.5rem 0.8rem; }
+  .recently-used-apps-header .app-launcher-container .app-launcher .launcher-click { padding: 0.6rem 0.8rem; }
+}

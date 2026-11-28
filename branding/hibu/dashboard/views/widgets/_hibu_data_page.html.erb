@@ -61,8 +61,8 @@
         <%- places.each do |p| -%>
           <tr>
             <td><%= p['label'] %></td>
-            <td><%= p['exists'] ? link_to(p['path'], OodAppkit.files.url(path: p['path']).to_s) : p['path'] %></td>
-            <td><%= p['purpose'] %></td>
+            <td class="hibu-path"><%= p['exists'] ? link_to(p['path'], OodAppkit.files.url(path: p['path']).to_s) : p['path'] %></td>
+            <td class="hibu-prose"><%= p['purpose'] %></td>
             <td><%= p['quota_gb'] ? "#{p['my_gb']} of #{p['quota_gb']} GB" : (p['my_gb'] ? "#{p['my_gb']} GB" : '') %></td>
             <td><%= p['free_gb'] ? "#{p['free_gb'].to_f.round} GB" : 'not available' %></td>
           </tr>
@@ -93,10 +93,12 @@
           (a new tab; you log in there as you always do).</li>
         <li>Come back to this page and press the button below.</li>
       </ol>
+      <div class="d-flex flex-wrap gap-3">
       <%= link_to 'I have granted access', custom_pages_path(page_code: 'data', do: 'grant-finish', name: g['key'], code: code),
                   class: 'btn btn-primary btn-sm' %>
       <%= link_to 'Start again', custom_pages_path(page_code: 'data', do: 'grant-restart', name: g['key'], code: code),
                   class: 'btn btn-outline-secondary btn-sm' %>
+      </div>
     <%- else -%>
       <p class="mb-2">Connect it to see your cloud files next to your folders here, and to copy between them.
         You log in at <%= g['label'] %> itself and approve there; no password is typed into this portal, and you can
@@ -187,7 +189,7 @@
           <%- reference.each do |r| -%>
             <tr>
               <td><%= r['kind'] %></td><td><%= r['name'] %></td><td><%= r['description'] %></td>
-              <td><%= r['available'] ? link_to(r['path'], OodAppkit.files.url(path: r['path']).to_s) : "#{r['path']} (missing)" %></td>
+              <td class="hibu-path"><%= r['available'] ? link_to(r['path'], OodAppkit.files.url(path: r['path']).to_s) : "#{r['path']} (missing)" %></td>
             </tr>
           <%- end -%>
         </tbody>
