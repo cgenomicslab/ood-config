@@ -27,6 +27,12 @@
   the browser. You log in to the tool with your own account; the portal holds no keys. What you show
   an agent is sent to the tool's provider.
 </p>
+<div class="alert alert-warning">
+  <strong>Privacy.</strong> Every tool marked <em>online</em> works with a model on the internet. Whatever the
+  agent reads, your files, your results and what you type, is sent to servers outside the institute. Do not
+  use an agent on data you may not share: patient data, data under an agreement, or unpublished work you want
+  kept in house.
+</div>
 
 <%- if done -%>
   <div class="alert <%= done[1] ? 'alert-success' : 'alert-warning' %>"><%= done[0] %></div>
@@ -57,11 +63,6 @@
   <div class="card mb-4 hibu-card">
     <div class="card-header">Start a session</div>
     <div class="card-body">
-      <div class="alert alert-warning py-2 small">
-        <strong>Privacy.</strong> A tool marked <em>online</em> works with a model on the internet: every file and
-        result the agent reads is sent to that company, outside the institute. Do not point it at data you may
-        not share, such as patient data, data under an agreement, or unpublished work you want kept in house.
-      </div>
       <form id="hibu-agent-form" data-terminal="<%= HibuUsage.agent_terminal('TOOL') %>" data-home="<%= home %>">
         <div class="mb-3">
           <%- tools.each do |tool| -%>

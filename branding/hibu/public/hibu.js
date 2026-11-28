@@ -140,7 +140,7 @@
 
     var line = el('div', {});
     line.appendChild(el('span', { class: 'hibu-credit-name' }, 'HIBU OnDemand'));
-    line.appendChild(document.createTextNode(' · adapted by '));
+    line.appendChild(document.createTextNode(' · built by '));
     line.appendChild(el('a', { href: 'https://cgenomicslab.org/', target: '_blank', rel: 'noopener' }, 'CGLab'));
     line.appendChild(document.createTextNode(' · powered by Open OnDemand'));
     block.appendChild(line);

@@ -62,7 +62,7 @@ label { font-size: 0.875rem; color: #5E6880; margin-bottom: 0.25rem; }
     url("mark-cglab.png") 11.5rem 50% / 1.8rem auto no-repeat;
 }
 .container::after {
-  content: "Adapted by CGLab \00b7  powered by Open OnDemand";
+  content: "Built by CGLab \00b7  powered by Open OnDemand";
   display: block; margin: 0.9rem 0 2rem;
   text-align: center; color: #5E6880; font-size: 0.8rem;
 }
