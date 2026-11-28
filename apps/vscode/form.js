@@ -9,8 +9,8 @@ if (wanted && select) {
   var match = Array.prototype.find.call(select.options, function (o) { return o.value === wanted; });
   if (match) {
     select.value = wanted;
-    // The example notebooks are written for 4 CPUs and 4 GB; raise the form's values to that.
-    [['cores', 4], ['memory_gb', 4]].forEach(function (pair) {
+    // The example notebooks run on 1 CPU and 4 GB; raise the form's values to that if they are lower.
+    [['cores', 1], ['memory_gb', 4]].forEach(function (pair) {
       var field = document.getElementById('batch_connect_session_context_' + pair[0]);
       if (field && Number(field.value) < pair[1]) field.value = pair[1];
     });
