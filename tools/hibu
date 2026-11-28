@@ -1932,6 +1932,33 @@ def remote_login(name, hours=8):
     return remote_status(name)
 
 
+def remote_text(result):
+    """What the remote commands print for a person (the default; --json gives the data)."""
+    me = "hibu" if shutil.which("hibu") else "~/bin/hibu"
+    lines = []
+    for row in result.get("remotes", [result] if "logged_in" in result else []):
+        if row.get("problem") and "logged_in" not in row:
+            lines.append(f"{row['remote']}: {row['problem']}")
+            continue
+        state = "logged in" if row["logged_in"] else "not logged in"
+        there = f", hibu {row['hibu_there']} there" if row.get("hibu_there") else ""
+        lines.append(f"{row['remote']}" + (f" ({row['host']})" if row.get("host") else "") + f": {state}{there}")
+        if row.get("problem"):
+            lines.append(f"  {row['problem']}")
+        if row["logged_in"]:
+            lines.append(f"  Your agents can use it now (start a new agent session). Close it with: {me} remote logout {row['remote']}")
+        else:
+            lines.append(f"  Log in with: {me} remote login {row['remote']}")
+    if "agents" in result:                                  # add, remove
+        lines.append(f"Removed {result['removed']}." if "removed" in result else f"Added {result['remote']} ({result['host']}).")
+        lines += [f"  {line}" for line in result["agents"]]
+        if "removed" not in result:
+            lines.append(f"Next: {me} remote login {result['remote']}   (then start a new agent session)")
+    if result.get("note"):
+        lines.append(result["note"])
+    return "\n".join(lines)
+
+
 def remote_logout(name):
     remote = _remote(name)
     subprocess.run(_ssh(remote, "-O", "exit"), capture_output=True, text=True)
@@ -2486,6 +2513,7 @@ def main():
     s.add_argument("argv", nargs=argparse.REMAINDER)
     sub.add_parser("mcp", help="serve these functions to an agent over the Model Context Protocol")
     s = sub.add_parser("remote", help="use a cluster from this computer: its job tools for your agents, over SSH")
+    s.add_argument("--json", action="store_true", help="print the data instead of text")
     rs = s.add_subparsers(dest="remote_cmd", required=True)
     r = rs.add_parser("add", help="add a cluster and connect it to your agent programs")
     r.add_argument("name", help="a short name of your choice, e.g. imbb")
@@ -2532,7 +2560,7 @@ def main():
                       "logout": lambda: remote_logout(a.name),
                       "status": lambda: remote_status(a.name),
                       "remove": lambda: remote_remove(a.name)}[a.remote_cmd]()
-            print(json.dumps(result, indent=1, ensure_ascii=False))
+            print(json.dumps(result, indent=1, ensure_ascii=False) if a.json else remote_text(result))
             return 0
         if a.cmd == "storage-check":
             storage_check()

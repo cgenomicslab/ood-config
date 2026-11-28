@@ -126,7 +126,8 @@ What we provide is the part that is the same for all of them.
 
 **`tools/hibu`** submits and follows Slurm jobs as the user: `hibu submit "command" --cpus 2 --mem-gb 2 --hours 1`,
 then `hibu status`, `hibu log <id>`, `hibu cancel <id>`, `hibu queue`, `hibu limits`, `hibu usage`. Any agent that
-can run a shell command can use it. `hibu mcp` offers the same over the Model Context Protocol; `hibu setup`
+can run a shell command can use it. `hibu mcp` offers the same as an MCP server (Model Context Protocol, the
+common way agents load tools; it is not a skill, which would be instructions for one particular agent); `hibu setup`
 registers it in Claude Code, Codex, Qwen Code and OpenCode for the current user. It needs only Python 3 and
 Slurm. Jobs submitted through it have names starting with `hibu-`.
 

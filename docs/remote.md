@@ -7,6 +7,37 @@ rules of the machine. The calls travel over your own SSH login. The portal is no
 This has been tried on the test machine against itself, and not yet from many different computers. Read
 "What to know before using it" below.
 
+## What kind of thing this is
+
+It is an MCP server, not a skill.
+
+- **MCP** (Model Context Protocol) is the common way agent programs load outside tools: the agent starts a small
+  program and talks to it, and the program offers named tools with typed arguments (`job_submit`, `job_status`,
+  `job_log`, `job_cancel`, `queue`, `limits`, `cluster_rules` and a few more). Claude Code, Codex, Qwen Code and
+  OpenCode all support it, which is why one program serves all four.
+- **A skill** is a different thing: a folder of written instructions, sometimes with scripts, that one particular
+  agent reads when a task matches. It is specific to that agent, and it tells the agent how to do something with
+  the tools it already has. Nothing here is a skill.
+
+How the pieces sit:
+
+```
+agent on your computer  ──MCP──▶  hibu remote-mcp NAME   (on your computer, started by the agent)
+                                        │  SSH, over the connection you opened with "remote login"
+                                        ▼
+                                  hibu mcp               (on the cluster, one short run per call)
+                                        │
+                                        ▼
+                                  Slurm (sbatch, squeue, sacct), as you
+```
+
+On the cluster itself the same `hibu mcp` is what the agents in a portal session load directly, without the SSH
+step. And every tool is also an ordinary command (`hibu submit`, `hibu status` ...), so an agent that can only
+run shell commands, or a person, uses the same thing without MCP.
+
+The written part that a skill would carry, how to behave on the cluster, is here too, but it travels with the
+server: the cluster's rules are sent to the agent when it connects, and `cluster_rules` returns them again.
+
 ## What you need
 
 - Linux or macOS, with Python 3 and `ssh`. Not Windows (WSL should work, not tried).
@@ -25,11 +56,15 @@ chmod +x ~/bin/hibu
 ~/bin/hibu remote add NAME HOST --user USER
 ```
 
-`remote add` registers a tool server called `hibu-NAME` in each agent program it finds, and says which. If you
+`remote add` registers a tool server (an MCP server) called `hibu-NAME` in each agent program it finds, through
+that program's own `mcp add` command, and says which. If you
 have an entry for the cluster in `~/.ssh/config` (a key, a port, a jump host), use that entry's name as `HOST`
 and leave out `--user`.
 
 `hibu` is one file. It does not update itself: after it changes on the cluster, copy it again.
+
+The commands here use the full path `~/bin/hibu`, because `~/bin` is often not on the PATH (on macOS it is not).
+To type just `hibu`, add `export PATH="$HOME/bin:$PATH"` to `~/.zshrc` or `~/.bashrc`.
 
 ## Each time
 
@@ -80,6 +115,8 @@ hibu remote status                                      clusters added, and whet
 hibu remote logout NAME                                 close the connection
 hibu remote remove NAME                                 forget the cluster and remove its tools
 ```
+
+They answer in plain text. `hibu remote --json status` (and so on) prints the same as data.
 
 `--hibu PATH` is for a cluster where `hibu` is not installed for everyone: copy it to your home there
 (for example `~/bin/hibu`) and give the path from your home (`--hibu bin/hibu`).
