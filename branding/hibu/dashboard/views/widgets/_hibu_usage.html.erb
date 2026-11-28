@@ -64,6 +64,16 @@
                 </tbody>
               </table>
             <%- end -%>
+            <%- if mine[:by_origin].to_h.any? -%>
+              <table class="table table-sm mt-3 mb-0">
+                <thead><tr><th title="As the submitting program described itself">Submitted from</th><th class="text-end">Jobs</th></tr></thead>
+                <tbody>
+                  <%- mine[:by_origin].each do |origin, count| -%>
+                    <tr><td><%= origin %></td><td class="text-end"><%= count %></td></tr>
+                  <%- end -%>
+                </tbody>
+              </table>
+            <%- end -%>
           </div>
         </div>
       </div>
@@ -123,6 +133,32 @@
             <div class="card-footer small text-muted">This month so far, and the five before it.</div>
           </div>
         <%- end -%>
+        <%- by_origin = mine ? HibuUsage.group_origins(days) : nil -%>
+        <%- if by_origin && by_origin[:rows].any? -%>
+          <div class="card mb-4 hibu-card">
+            <div class="card-header">Per group · where jobs were submitted from</div>
+            <div class="table-responsive">
+              <table class="table table-sm mb-0 hibu-groups">
+                <thead>
+                  <tr><th>Group</th><%- by_origin[:origins].each do |o| -%><th class="text-end"><%= o %></th><%- end -%><th class="text-end">Jobs</th></tr>
+                </thead>
+                <tbody>
+                  <%- by_origin[:rows].each do |row| -%>
+                    <tr class="<%= 'hibu-mine' if my_groups.include?(row[:account]) %>">
+                      <td><%= row[:account] %></td>
+                      <%- by_origin[:origins].each do |o| -%>
+                        <td class="text-end"><%= row[:counts][o].zero? ? '–' : row[:counts][o] %></td>
+                      <%- end -%>
+                      <td class="text-end"><strong><%= row[:total] %></strong></td>
+                    </tr>
+                  <%- end -%>
+                </tbody>
+              </table>
+            </div>
+            <div class="card-footer small text-muted">Number of jobs in the chosen period, as the submitting program
+              described itself. Jobs from before this was recorded count as hibu or Direct.</div>
+          </div>
+        <%- end -%>
       </div>
     </div>
 
@@ -134,13 +170,14 @@
         <%- else -%>
           <table class="table table-sm mb-0">
             <thead>
-              <tr><th>Job</th><th>Name</th><th>Started</th><th>Outcome</th><th class="text-end">CPUs</th><th class="text-end">Ran for</th><th class="text-end">Core-hours</th><th class="text-end">CPU used</th><th class="text-end">Memory used</th></tr>
+              <tr><th>Job</th><th>Name</th><th>From</th><th>Started</th><th>Outcome</th><th class="text-end">CPUs</th><th class="text-end">Ran for</th><th class="text-end">Core-hours</th><th class="text-end">CPU used</th><th class="text-end">Memory used</th></tr>
             </thead>
             <tbody>
               <%- mine[:recent].each do |job| -%>
                 <tr>
                   <td><%= job.id %></td>
                   <td><%= job.name.split('/').last(2).join('/') %></td>
+                  <td class="small"><%= job.origin %></td>
                   <td><%= job.start.tr('T', ' ') %></td>
                   <td><%= job.state.capitalize %></td>
                   <td class="text-end"><%= job.cpus %></td>

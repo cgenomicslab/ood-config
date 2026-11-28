@@ -10,7 +10,7 @@
 # group reach the page, never other people's names. This relies on Slurm letting any user read
 # all job records, which is the Slurm default and holds on this test machine. On a cluster that
 # hides other users' records, the totals must come from a table that a read-only service account
-# fills on a schedule; group_totals and group_months are the two methods to replace.
+# fills on a schedule; group_totals, group_months and group_origins are the three methods to replace.
 
 require 'date'
 require 'etc'
@@ -255,7 +255,15 @@ module HibuUsage
   # One job as recorded by Slurm. used_cpu_seconds, max_rss_mb and req_mem_mb are nil when Slurm
   # has no figure (for example while the job is still running).
   Job = Struct.new(:id, :name, :account, :state, :seconds, :cpus, :cpu_seconds, :start,
-                   :used_cpu_seconds, :max_rss_mb, :req_mem_mb, keyword_init: true) do
+                   :used_cpu_seconds, :max_rss_mb, :req_mem_mb, :comment, keyword_init: true) do
+    # Where the job was submitted from, in words. hibu writes it into the job's comment
+    # (see job_origin in tools/hibu); Slurm keeps comments only with
+    # AccountingStoreFlags=job_comment, so without that, and for jobs from before it, only the
+    # name is left to go by. It is what the submitter said, not proof.
+    def origin
+      HibuUsage.origin_label(comment, name)
+    end
+
     def finished?
       !%w[RUNNING PENDING SUSPENDED].include?(state)
     end
@@ -312,13 +320,68 @@ module HibuUsage
       end
     end
 
+    comments = all_users ? {} : job_comments(days)
     job_rows.map do |base, f|
       cpus = f[4].to_i
-      Job.new(id: f[0], name: f[10].to_s, account: f[1], state: f[2].split.first.to_s,
+      Job.new(id: f[0], name: f[10].to_s, account: f[1], state: f[2].split.first.to_s, comment: comments[base],
               seconds: f[3].to_i, cpus: cpus, cpu_seconds: f[5].to_i, start: f[6],
               used_cpu_seconds: clock_seconds(f[7]),
               max_rss_mb: peak_rss.key?(base) ? peak_rss[base] : nil,
               req_mem_mb: requested_megabytes(f[9], cpus))
+    end
+  end
+
+  ORIGINS = ['Portal session', 'Agent session', 'Agent on own computer', 'Agent, outside a session',
+             'hibu, in a portal session', 'hibu, in a terminal', 'hibu', 'Direct (sbatch)'].freeze
+  HIBU_COMMENT = /\Ahibu:([a-z-]+)(?::([a-z0-9.-]+))?\z/
+
+  # One of ORIGINS for a job, from its comment and name; with detail, the tool or app is added.
+  def origin_label(comment, name, detail: true)
+    kind, what = comment.to_s.match(HIBU_COMMENT)&.captures
+    label = { 'agent-session' => 'Agent session', 'remote' => 'Agent on own computer',
+              'agent' => 'Agent, outside a session', 'session' => 'hibu, in a portal session',
+              'terminal' => 'hibu, in a terminal' }[kind]
+    return detail && what ? "#{label} (#{what})" : label if label
+
+    if name.to_s.start_with?('sys/dashboard/', 'dev/dashboard/') then 'Portal session'
+    elsif name.to_s.start_with?('hibu-') then 'hibu'
+    else 'Direct (sbatch)'
+    end
+  end
+
+  # Jobs per group and origin, all users, over the period:
+  # { origins: [those that occur], rows: [{ account:, counts: { origin => n }, total: }] }.
+  # Like group_totals this reads everyone's job records, and only counts per group leave here.
+  # Comment and name are free text and can contain the separator, so each is asked for apart,
+  # as the last field. Other people's job names are only tested for how they start.
+  def group_origins(days)
+    cached("group-origins/#{days}", expires_in: 3600) do
+      base = ['-a', '-X', '-n', '-P', '-S', "now-#{days}days", '-E', 'now']
+      with_comment = run('sacct', *base, '--format=JobID,Account,Comment')
+      with_name    = run('sacct', *base, '--format=JobID,JobName')
+      next nil unless with_comment && with_name
+
+      names = with_name.each_with_object({}) { |line, h| id, name = line.split('|', 2); h[id] = name }
+      table = Hash.new { |h, k| h[k] = Hash.new(0) }
+      with_comment.each do |line|
+        id, account, comment = line.split('|', 3)
+        next if id !~ JOB_ID || account == 'root'
+
+        table[account.to_s.empty? ? '(no group)' : account][origin_label(comment, names[id], detail: false)] += 1
+      end
+      rows = table.map { |account, counts| { account: account, counts: counts, total: counts.values.sum } }
+      { origins: ORIGINS.select { |o| rows.any? { |r| r[:counts][o].positive? } },
+        rows: rows.sort_by { |r| -r[:total] } }
+    end
+  end
+
+  # The comments of the user's own jobs, by job id. Asked for apart from the other fields: a
+  # comment is free text and could contain the separator. Only ones hibu wrote are kept.
+  def job_comments(days)
+    lines = run('sacct', '-n', '-P', '-X', '-u', username, '-S', "now-#{days}days", '-E', 'now', '--format=JobID,Comment')
+    (lines || []).each_with_object({}) do |line, found|
+      id, comment = line.split('|', 2)
+      found[id] = comment if id =~ JOB_ID && comment.to_s.match?(/\Ahibu:[a-z0-9:.-]{1,60}\z/)
     end
   end
 
@@ -386,6 +449,7 @@ module HibuUsage
         jobs:       list.length,
         core_hours: list.sum(&:cpu_seconds) / 3600.0,
         by_state:   list.group_by(&:state).transform_values(&:length).sort_by { |_s, n| -n }.to_h,
+        by_origin:  list.group_by(&:origin).transform_values(&:length).sort_by { |_o, n| -n }.to_h,
         efficiency: efficiency(list),
         recent:     list.sort_by(&:start).last(10).reverse
       }

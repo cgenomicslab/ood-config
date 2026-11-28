@@ -43,7 +43,8 @@ Then start a new session of your agent and ask, for example:
 > Using the hibu-NAME tools, show the cluster's limits and queue, then submit a job that runs
 > `hostname; sleep 30` with 1 CPU and 1 GB, and follow it until it finishes.
 
-The job appears on the portal under Jobs and Usage like any other, with a name starting with `hibu-`.
+The job appears on the portal like any other, with a name starting with `hibu-`: under Jobs while it is queued or
+running, and under My HIBU, Usage afterwards, marked there as submitted from an agent on your own computer.
 
 When you are done:
 

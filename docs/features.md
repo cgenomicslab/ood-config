@@ -84,11 +84,40 @@ In a login shell: `conda activate bio`. In a job script:
 
 The *Usage* page shows the user's jobs with what they used of what they reserved, and totals per group, for a
 chosen period and per month. It reads Slurm's job records with `sacct`. The per-group tables rely on Slurm
-letting every user read all job records, which is the default; on a cluster that hides them, `group_totals`
-and `group_months` in `branding/hibu/dashboard/initializers/hibu_usage.rb` are the two methods to replace with
+letting every user read all job records, which is the default; on a cluster that hides them, `group_totals`,
+`group_months` and `group_origins` in `branding/hibu/dashboard/initializers/hibu_usage.rb` are the methods to replace with
 a summary filled by a read-only account.
 
 On the landing page, interactive sessions are counted as sessions and not also as jobs.
+
+**Where a job was submitted from.** The page shows, for each of the user's jobs and as a small total, where it
+came from:
+
+| shown as | meaning |
+|---|---|
+| Portal session | Jupyter, RStudio, VS Code or the desktop, started from the portal |
+| Agent session (tool) | an AI agent session on the portal machine |
+| Agent on own computer (program) | an agent on a laptop or another server, through `hibu remote` |
+| Agent, outside a session (program) | an agent that loaded the `hibu` tools elsewhere, for example in a VS Code terminal |
+| hibu, in a portal session (app) | `hibu` typed inside a portal session |
+| hibu, in a terminal | `hibu` typed in a terminal |
+| hibu | through `hibu`, origin not recorded (see below) |
+| Direct (sbatch) | anything else |
+
+`hibu` knows how it was called and writes it into the job's comment (`sbatch --comment=hibu:...`,
+`job_origin` in `tools/hibu`). Two things to know:
+
+- **It needs one setting in Slurm.** Slurm keeps job comments in its records only with
+  `AccountingStoreFlags=job_comment` in `slurm.conf`. Without it nothing breaks: the comment is still set on the
+  job while it is queued and running, but it is not kept afterwards, and the page falls back to the job's name,
+  which tells portal sessions, `hibu` and everything else apart and no more. See
+  [another-machine.md](another-machine.md), "What this asks of the cluster's Slurm".
+- **It is what the submitter says about itself.** Anyone can submit a job with any comment, or without `hibu`.
+  It gives a picture of how the cluster is used. It is not a basis for limits, charging or blame.
+
+Each person sees the label on their own jobs. A table per group, *where jobs were submitted from*, counts jobs of
+all users by origin, without names and without the tool; it is visible to everyone, like the other group tables,
+and is filled by `group_origins`, the third method that reads everyone's job records.
 
 ## Agents
 

@@ -65,6 +65,33 @@ memory for the system, the desktop and agent sessions: on a 16 GB desktop, 12 GB
 parts apply: the compute nodes need the conda environments, the images, Apptainer, TurboVNC and the desktop
 packages, code-server and Quarto at the same paths as the portal machine, or on a shared filesystem.
 
+## What this asks of the cluster's Slurm
+
+On an existing cluster the scheduler belongs to its administrators, and the portal should ask as little of it
+as possible. This is the whole list. Nothing here is changed by the portal's scripts on a cluster that already
+has Slurm; each item is a request to its administrators.
+
+| what | needed for | without it |
+|---|---|---|
+| Slurm commands and config on the portal machine, same users and paths | everything | no portal |
+| Job accounting (slurmdbd) | the Usage page, efficiency figures | no usage figures; the rest works |
+| Usage sampling (`JobAcctGatherType`) | CPU and memory actually used | usage shows reservations only |
+| Memory limits enforced (cgroups) | sessions that cannot take a node down | a heavy notebook can |
+| Users may read all job records (the default; no `PrivateData=jobs,usage`) | totals per group on the Usage page | replace three methods with a prepared summary (features.md, Usage) |
+| `AccountingStoreFlags=job_comment` | "Submitted from" on the Usage page | the page falls back to job names: portal session, `hibu`, or other |
+
+The last one is the only setting that exists purely for this portal, so it is the one to discuss and not to
+assume. What it does: Slurm then stores the comment of every job, from every user, in the accounting database
+(a short text column; comments are otherwise dropped when a job ends). What to weigh:
+
+- It applies to all jobs on the cluster, not only the portal's. Users who already put text in `--comment`
+  will have it kept, and visible to whoever may read job records.
+- It needs a change to `slurm.conf` and `scontrol reconfigure` (or a restart of the controller, depending on
+  the version). Running jobs are not affected. [Check against the cluster's own Slurm version.]
+- The label is self-declared and proves nothing (features.md, Usage).
+
+If the answer is no, leave the line out. Nothing else changes, and the portal needs no other edit.
+
 ## 3. Install
 
 Run from a copy that only root can write to (see lessons, "The portal must only read files owned by root"):

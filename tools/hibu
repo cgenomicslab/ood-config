@@ -184,6 +184,36 @@ def limits():
     }
 
 
+# Where a job was submitted from, written into the job's comment so that the usage page can tell
+# agent sessions, agents on people's own computers, and plain use of this tool apart:
+#   hibu:agent-session:TOOL   an AI agent session on the portal machine (the session sets HIBU_ORIGIN)
+#   hibu:remote:CLIENT        an agent on another computer, through "hibu remote"
+#   hibu:agent:CLIENT         an agent here that loaded the tools, outside an agent session
+#   hibu:session:APP          this tool typed inside a portal session (Jupyter, RStudio, ...)
+#   hibu:terminal             this tool typed in a terminal
+# It is what the caller says about itself, for a picture of how the cluster is used. It proves
+# nothing: anyone can submit a job with any comment. Slurm keeps comments in its records only with
+# AccountingStoreFlags=job_comment; without it the page falls back to the job's name.
+MCP_CLIENT = {}                         # filled when an agent connects: {"name": ..., "remote": bool}
+
+
+def _word(text):
+    return re.sub(r"[^a-z0-9.]+", "-", str(text).lower()).strip("-")[:24]
+
+
+def job_origin():
+    asked = os.environ.get("HIBU_ORIGIN", "")
+    if re.fullmatch(r"agent-session:[a-z0-9.-]{1,24}", asked):
+        return asked
+    if MCP_CLIENT:
+        kind = "remote" if MCP_CLIENT.get("remote") else "agent"
+        return f"{kind}:{MCP_CLIENT['name']}" if MCP_CLIENT.get("name") else kind
+    inside = os.environ.get("SLURM_JOB_NAME", "")
+    if inside.startswith(("sys/dashboard/", "dev/dashboard/")):
+        return "session:" + (_word(inside.rsplit("/", 1)[-1]) or "app")
+    return "terminal"
+
+
 def submit(command=None, script=None, name="job", cpus=None, mem_gb=None, hours=None,
            workdir=None, partition=None):
     """Submit one batch job. Give either a shell command or the path of a script."""
@@ -211,7 +241,8 @@ def submit(command=None, script=None, name="job", cpus=None, mem_gb=None, hours=
 
     minutes = max(1, round(hours * 60))
     args = ["--parsable", f"--job-name={NAME_PREFIX}{clean}", f"--cpus-per-task={cpus}", f"--mem={mem_gb * 1000}M",
-            f"--time={minutes}", "--nodes=1", f"--chdir={workdir}", f"--output={log_pattern}"]
+            f"--time={minutes}", "--nodes=1", f"--chdir={workdir}", f"--output={log_pattern}",
+            f"--comment=hibu:{job_origin()}"]
     part = partition or cfg["partition"]
     if part:
         args.append(f"--partition={part}")
@@ -1464,6 +1495,7 @@ def agent_run():
         lines.append(f"To continue your previous conversation in this folder, leave the agent and type: {tool['resume']}")
     # The site's model, for this session only: given to the agent in its environment.
     env, slot = model_session(tool)
+    env["HIBU_ORIGIN"] = f"agent-session:{_word(start['tool'])}"       # see job_origin
     if slot:
         lines.insert(1, f"Model: {slot['label']} ({slot['model']}, no account). It can take minutes to answer.")
     # What the session runs is written to a file only the user can read, and not put on a command
@@ -1852,6 +1884,7 @@ def _remote_call(name, messages, timeout=90):
 
 INIT = {"jsonrpc": "2.0", "id": "init", "method": "initialize",
         "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "hibu-remote", "version": "1"}}}
+# "agent" in clientInfo is ours: the name of the agent program on this computer, for job_origin there.
 
 
 def remote_add(name, host, user=None, hibu_path=None, which="all"):
@@ -1957,6 +1990,8 @@ def remote_mcp_serve(name):
             try:
                 if method == "initialize":
                     asked = params.get("protocolVersion")
+                    client = params.get("clientInfo")
+                    INIT["params"]["clientInfo"]["agent"] = _word(client.get("name", "")) if isinstance(client, dict) else ""
                     mcp_reply(message_id, {
                         "protocolVersion": asked if asked in MCP_VERSIONS else MCP_VERSIONS[0],
                         "capabilities": {"tools": {}},
@@ -2321,6 +2356,11 @@ def mcp_handle(msg):
         return
     if method == "initialize":
         asked = params.get("protocolVersion")
+        client = params.get("clientInfo") if isinstance(params, dict) else None
+        client = client if isinstance(client, dict) else {}
+        remote = client.get("name") == "hibu-remote"
+        MCP_CLIENT.clear()
+        MCP_CLIENT.update({"remote": remote, "name": _word(client.get("agent" if remote else "name", ""))})
         mcp_reply(message_id, {
             "protocolVersion": asked if asked in MCP_VERSIONS else MCP_VERSIONS[0],
             "capabilities": {"tools": {}},
