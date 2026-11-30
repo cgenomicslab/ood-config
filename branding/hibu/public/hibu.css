@@ -140,6 +140,12 @@ nav.navbar.navbar-color .hibu-pal > .nav-link.show {
 @media (max-width: 767.98px) {
   nav.navbar.navbar-color > ul.navbar-nav { flex-direction: row; flex-wrap: wrap; justify-content: space-between; }
   nav.navbar.navbar-color > ul.navbar-nav > .navbar-collapse { flex: 0 0 100%; }
+  /* While the menu is open the page behind it stays put, and a menu taller than the screen
+     scrolls in itself. */
+  html:has(#navbar.navbar-collapse.show), body:has(#navbar.navbar-collapse.show) { overflow: hidden; }
+  nav.navbar.navbar-color > ul.navbar-nav > #navbar.navbar-collapse.show {
+    max-height: calc(100dvh - 4.5rem); overflow-y: auto; overscroll-behavior: contain;
+  }
 }
 
 /* ---- Palette menu (added to the top bar by hibu.js) --------------------------------------- */
@@ -424,4 +430,24 @@ body > header { position: sticky; top: 0; z-index: 1030; }
 @media (pointer: coarse) {
   #main_container .btn-sm { padding: 0.5rem 0.8rem; }
   .recently-used-apps-header .app-launcher-container .app-launcher .launcher-click { padding: 0.6rem 0.8rem; }
+}
+/* The Files app on a phone (Open OnDemand's own page): the name of a file was left a few
+   letters per line. The Type column keeps its icon but loses its heading, cells get less
+   padding, size and date are smaller, and the name gets at least half the width. */
+@media (max-width: 575.98px) {
+  #directory-contents > :not(caption) > * > * { padding-left: 0.3rem; padding-right: 0.3rem; }
+  #directory-contents thead th:nth-child(2) .dt-column-title,
+  #directory-contents thead th:nth-child(2) .dt-column-order { display: none; }
+  #directory-contents th:nth-child(3), #directory-contents td:nth-child(3) { width: 55%; }
+  #directory-contents th:nth-child(n+5), #directory-contents td:nth-child(n+5) { font-size: 0.8rem; }
+  #directory-contents td:nth-child(n+5) { color: var(--h-muted); }
+  #directory-contents .actions-btn { padding: 0.35rem 0.5rem; }
+  /* Our tables whose first column is left out on a phone: the next one takes its side padding. */
+  .hibu-card > .table-responsive > .table > * > tr > .d-none:first-child + * { padding-left: 1rem; }
+  /* The line with the folder's path: its parts lay over each other. */
+  #path-breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+  #path-breadcrumbs > .breadcrumb-item { padding-left: 0; }
+  #path-breadcrumbs > .breadcrumb-item.ms-3 { margin-left: 0 !important; }
+  #path-breadcrumbs > .breadcrumb-item > a.btn.me-3 { margin-right: 0 !important; }
+  #path-breadcrumbs > .breadcrumb-item:nth-child(2) { flex: 1 1 60%; overflow-wrap: anywhere; }
 }

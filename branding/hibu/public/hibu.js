@@ -186,6 +186,19 @@
   document.addEventListener('turbo:load', build);
   document.addEventListener('turbo:render', function () { apply(); build(); });
 
+  // On a phone: a tap outside the open menu closes it, and does nothing else (the link or button
+  // under the finger is not followed). Set once on the document, so in-page navigation keeps it.
+  document.addEventListener('click', function (ev) {
+    var menu = document.getElementById('navbar');
+    var button = document.querySelector('nav.navbar .navbar-toggler');
+    if (!menu || !button || !menu.classList.contains('show')) return;
+    if (window.getComputedStyle(button).display === 'none') return;       // wide screen: no such menu
+    if (ev.target.closest && ev.target.closest('nav.navbar')) return;      // a tap in the menu or the bar
+    ev.preventDefault();
+    ev.stopPropagation();
+    button.click();
+  }, true);
+
   // Follow the system setting while the user's choice is "Auto".
   if (systemDark && systemDark.addEventListener) {
     systemDark.addEventListener('change', function () { if (!currentTheme()) apply(); });

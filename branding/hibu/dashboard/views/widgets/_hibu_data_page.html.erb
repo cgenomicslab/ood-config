@@ -80,7 +80,21 @@
 
 <div class="card mb-4 hibu-card">
   <div class="card-header">Where to keep what</div>
-  <div class="table-responsive">
+  <%# On a phone five columns do not fit: each place is a short block instead of a table row. %>
+  <ul class="list-group list-group-flush d-sm-none">
+    <%- places.each do |p| -%>
+      <li class="list-group-item">
+        <div><strong><%= p['label'] %></strong></div>
+        <div class="hibu-path"><%= p['exists'] ? link_to(p['path'], OodAppkit.files.url(path: p['path']).to_s) : p['path'] %></div>
+        <div class="small mt-1"><%= p['purpose'] %></div>
+        <div class="small text-muted mt-1">
+          <%- mine = p['quota_gb'] ? "#{p['my_gb']} of #{p['quota_gb']} GB" : (p['my_gb'] ? "#{p['my_gb']} GB" : nil) -%>
+          <%= "Mine: #{mine} · " if mine %>Free: <%= p['free_gb'] ? "#{p['free_gb'].to_f.round} GB" : 'not available' %>
+        </div>
+      </li>
+    <%- end -%>
+  </ul>
+  <div class="table-responsive d-none d-sm-block">
     <table class="table table-sm mb-0">
       <thead><tr><th>Place</th><th>Folder</th><th>For</th><th>Mine</th><th>Free</th></tr></thead>
       <tbody>
@@ -298,9 +312,9 @@
                 <%- else -%>
                   <span class="text-muted">not checked yet</span>
                 <%- end -%>
-                <%- if r['checked'] -%><span class="small text-muted">· <%= r['checked'] %></span><%- end -%>
+                <%- if r['checked'] -%><span class="small text-muted d-none d-sm-inline">· <%= r['checked'] %></span><%- end -%>
               </td>
-              <td class="text-end">
+              <td class="text-end text-nowrap">
                 <%- if r['hibu_offer'].present? -%>
                   <%= link_to 'Remove', custom_pages_path(page_code: 'data', do: 'disconnect', name: r['name'], code: code),
                               class: 'btn btn-outline-danger btn-sm',
@@ -329,11 +343,11 @@
   <%- else -%>
     <div class="table-responsive">
       <table class="table table-sm mb-0">
-        <thead><tr><th>Kind</th><th>Name</th><th>What</th><th>Folder</th></tr></thead>
+        <thead><tr><th class="d-none d-sm-table-cell">Kind</th><th>Name</th><th>What</th><th>Folder</th></tr></thead>
         <tbody>
           <%- reference.each do |r| -%>
             <tr>
-              <td><%= r['kind'] %></td><td><%= r['name'] %></td><td><%= r['description'] %></td>
+              <td class="d-none d-sm-table-cell"><%= r['kind'] %></td><td><%= r['name'] %></td><td><%= r['description'] %></td>
               <td class="hibu-path"><%= r['available'] ? link_to(r['path'], OodAppkit.files.url(path: r['path']).to_s) : "#{r['path']} (missing)" %></td>
             </tr>
           <%- end -%>

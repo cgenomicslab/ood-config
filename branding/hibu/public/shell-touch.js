@@ -11,10 +11,19 @@
   var KEYS = { Enter: '\r', Tab: '\t', Escape: '\x1b', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B',
                ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D' };
   var ROW = 44;               // height of the row of keys, in pixels
+  var PHONE_TEXT = 12;        // text size on a phone, in pixels (the terminal's own is 15)
   var REST = ' ';             // kept in the field, so that Backspace always has something to delete
   var run = OodShell.prototype.runTerminal;
 
   OodShell.prototype.runTerminal = function () {
+    // On a phone the terminal's usual text size gives about 42 columns, and the agent tools wrap
+    // their lines. Smaller text gives about 52. Set for every colour theme, before the terminal
+    // reads its settings.
+    if (window.innerWidth < 600 && typeof hterm !== 'undefined' && hterm.defaultStorage) {
+      Object.keys(window.themes || {}).concat([this.profile, 'default']).forEach(function (name) {
+        hterm.defaultStorage.setItem('/hterm/profiles/' + name + '/font-size', PHONE_TEXT);
+      });
+    }
     run.call(this);
     var shell = this, port = this.term && this.term.scrollPort_, start = null;
     if (!port) { return; }
