@@ -10,6 +10,7 @@
 #        clusters.d/cglab2.yml               how to reach Slurm, and settings for interactive apps
 #      An installed file that differs is first saved as <name>.bak-<date-time>.
 #      Files listed in RETIRED_FILES are renamed so the portal ignores them.
+#      Apps listed in HIDDEN_APPS (Open OnDemand's own desktop app) are hidden from the list of apps.
 #   3. enables Apache's SSL module and disables Ubuntu's default placeholder site
 #   4. enables app development for the users listed in DEV_USERS (a symlink per user),
 #      and copies the branding (name, palettes, marks, landing page, login theme), our apps and the
@@ -52,6 +53,8 @@ RETIRED_FILES="
 apps/bc_desktop/cglab2.yml
 apps/bc_desktop/submit/cglab2.yml.erb
 "
+# Open OnDemand's own desktop app: ours (apps/desktop) replaces it, see docs/lessons.md.
+HIDDEN_APPS="bc_desktop"
 
 [ "$(id -u)" -eq 0 ] || { echo "Run this with sudo."; exit 1; }
 [ "$(hostname -s)" = "cglab-2" ] || { echo "This script is written for cglab-2, not $(hostname -s)."; exit 1; }
@@ -106,6 +109,17 @@ for f in $RETIRED_FILES; do
     if [ -e "/etc/ood/config/$f" ]; then
         mv "/etc/ood/config/$f" "/etc/ood/config/$f.retired-$STAMP"
         echo "/etc/ood/config/$f: retired (renamed to $f.retired-$STAMP)"
+    fi
+done
+# Apps that come with Open OnDemand and are not offered here. They are not removed (they belong to
+# its package): their folder is closed to everyone but root, which is Open OnDemand's own way of
+# hiding an app, so they no longer show under "All Apps". A package update may open the folder
+# again; running this script closes it again.
+for app in $HIDDEN_APPS; do
+    dir="/var/www/ood/apps/sys/$app"
+    if [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c %a "$dir")" != "700" ]; then
+        chmod 700 "$dir"
+        echo "$dir: hidden (closed to everyone but root)"
     fi
 done
 
