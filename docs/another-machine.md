@@ -151,3 +151,22 @@ the README's table. `apply-portal-config.sh` logs everyone out of the portal pag
 sessions and jobs are not touched. Open OnDemand itself is updated with the system's packages; read its
 release notes first, because our pages and top bar use its settings and a few of its page helpers, and
 then repeat the checks of section 4.
+
+## 7. Adding a person
+
+Nothing is run in the person's own account. On cglab-2 the steps are these; elsewhere the names differ, the
+steps do not.
+
+1. **Directory group.** The portal lets in the groups named in the login filter of
+   `ondemand/ood_portal.yml`: here `cglab` and `cglab-friends`. Lab members go in `cglab`. Guests and testers
+   go in `cglab-friends`: they get the portal, not the lab's shared folders.
+2. **Job account**, so that their jobs are counted under a group on the Usage page. Either run
+   `slurm/setup-accounting.sh` again (it reads the groups), or add the one person:
+   `sacctmgr -i add user NAME Account=cglab-friends`.
+3. **Home folder.** It is made at the first SSH or desktop login, not by the portal. Without SSH:
+   `mkhomedir_helper NAME 077`, as root.
+4. **Work folder.** The person makes it: `mkdir -p /data/nfs.P8/$USER`.
+5. A login shell of `/bin/bash` in the directory, or the portal's terminal opens a bare `sh`.
+
+A change of groups in the directory can take up to an hour to be seen on a machine (`nscd -i group` as root
+clears it), and a person has to log out and in again to get a new group.

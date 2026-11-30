@@ -17,7 +17,8 @@ Slurm job; the browser is then connected through the portal to the compute node.
 - Jupyter offers three kinds of software: the shared environment, a container, or the user's own conda
   environment. RStudio runs from a container image, with a choice of R: the image's own, or the shared conda
   one, *R (flow)*.
-- The desktop is our own app, not the one shipped with Open OnDemand (see docs/lessons.md).
+- The desktop is our own app, not the one shipped with Open OnDemand (see docs/lessons.md). Theirs is hidden:
+  `HIDDEN_APPS` in `sites/<machine>/ondemand/apply-portal-config.sh`.
 - Each session listens only on the address the portal reaches it at, and has a one-time password or token.
 - Site-specific lines are marked `SITE` in the files.
 
@@ -181,6 +182,9 @@ slot is switched off on cglab-2.
 
 - **Palettes:** edit `branding/hibu/palettes.yml`, then run `python3 branding/hibu/build-palettes.py`.
 - **Look:** `branding/hibu/public/hibu.css` and `hibu.js`.
+- **Phones:** the rules for narrow screens are at the end of `hibu.css` (top bar, menu, tables, the Files
+  list). The terminal's keyboard, key row and copy and paste are `branding/hibu/public/shell-touch.js`
+  (see docs/lessons.md, "The terminal on a phone").
 - **Top bar, landing page layout, portal name, extra pages:** `branding/hibu/ondemand.d/hibu.yml`. The five menus
   (Apps, Files, Jobs, My HIBU, Help) replace the portal's default entries; the Files menu names this machine's
   storage places.

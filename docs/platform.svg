@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" font-family="Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
   <title id="t">HIBU OnDemand: how it fits together</title>
-  <desc id="d">Architecture of the HIBU OnDemand research-computing portal. People log in from a web browser with their institute account. The portal machine runs Open OnDemand and offers apps, example analyses, files, usage pages, the hibu job tool and AI agent sessions. Apps and all heavy work run as Slurm jobs on the cluster's compute nodes; AI agent sessions run on the portal machine. Storage is shared by the portal and the cluster; the institute cloud drive can be connected. Online AI tools send what the agent reads to their provider, outside the institute. Advanced users can reach the cluster's login node from their own computer with hibu remote, without the portal.</desc>
+  <desc id="d">Architecture of the HIBU OnDemand research-computing portal. People log in from a web browser with their institute account. The portal machine runs Open OnDemand and offers apps, example analyses, files, usage pages, the hibu job tool and AI agent sessions. Apps and all heavy work run as Slurm jobs on the cluster's compute nodes; AI agent sessions run on the portal machine. Storage is shared by the portal and the cluster; the institute cloud drive can be connected, and a NAS with one's own account there. Online AI tools send what the agent reads to their provider, outside the institute. Advanced users can reach the cluster's login node from their own computer with hibu remote, without the portal.</desc>
 
   <defs>
     <marker id="a-plain" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto">
@@ -67,7 +67,7 @@
 
   <rect x="344" y="497" width="442" height="62" rx="6" fill="#FFFFFF" stroke="#9DB0CE"/>
   <text x="358" y="522" font-size="18" font-weight="bold" fill="#0F172A">Files</text>
-  <text x="358" y="545" font-size="15" fill="#5E6880">your folders, shared storage, cloud drive</text>
+  <text x="358" y="545" font-size="15" fill="#5E6880">your folders, shared storage, cloud drive, your NAS</text>
 
   <rect x="344" y="567" width="442" height="62" rx="6" fill="#FFFFFF" stroke="#9DB0CE"/>
   <text x="358" y="592" font-size="18" font-weight="bold" fill="#0F172A">My HIBU</text>
@@ -115,16 +115,21 @@
   <text x="968" y="427" font-size="15" fill="#5E6880">not changed for the portal</text>
 
   <!-- ========== storage ========== -->
-  <rect x="940" y="478" width="330" height="104" rx="8" fill="#FFFFFF" stroke="#1B4A8A" stroke-width="1.5"/>
-  <text x="956" y="505" font-size="18" font-weight="bold" fill="#0F172A">Storage</text>
-  <text x="956" y="528" font-size="15" fill="#5E6880">home, work, shared lab storage,</text>
-  <text x="956" y="548" font-size="15" fill="#5E6880">reference data; the same for the</text>
-  <text x="956" y="568" font-size="15" fill="#5E6880">portal and the compute nodes</text>
+  <rect x="940" y="466" width="330" height="88" rx="8" fill="#FFFFFF" stroke="#1B4A8A" stroke-width="1.5"/>
+  <text x="956" y="490" font-size="18" font-weight="bold" fill="#0F172A">Storage</text>
+  <text x="956" y="510" font-size="15" fill="#5E6880">home, work, shared lab storage,</text>
+  <text x="956" y="528" font-size="15" fill="#5E6880">reference data; the same for the</text>
+  <text x="956" y="546" font-size="15" fill="#5E6880">portal and the compute nodes</text>
 
   <!-- ========== IMBB Cloud ========== -->
-  <rect x="940" y="632" width="330" height="68" rx="8" fill="#FFFFFF" stroke="#1B4A8A" stroke-width="1.5"/>
-  <text x="956" y="659" font-size="18" font-weight="bold" fill="#0F172A">IMBB Cloud (Nextcloud)</text>
-  <text x="956" y="682" font-size="15" fill="#5E6880">after you approve at the cloud itself</text>
+  <rect x="940" y="578" width="330" height="58" rx="8" fill="#FFFFFF" stroke="#1B4A8A" stroke-width="1.5"/>
+  <text x="956" y="602" font-size="18" font-weight="bold" fill="#0F172A">IMBB Cloud (Nextcloud)</text>
+  <text x="956" y="624" font-size="15" fill="#5E6880">after you approve at the cloud itself</text>
+
+  <!-- ========== a NAS, with one's own account ========== -->
+  <rect x="940" y="648" width="330" height="58" rx="8" fill="#FFFFFF" stroke="#1B4A8A" stroke-width="1.5"/>
+  <text x="956" y="672" font-size="18" font-weight="bold" fill="#0F172A">A NAS (Synology)</text>
+  <text x="956" y="694" font-size="15" fill="#5E6880">your own account there, with a key</text>
 
   <!-- ========== outside, right ========== -->
   <rect x="1340" y="148" width="236" height="112" rx="8" fill="#F0F5FC"/>
@@ -160,11 +165,13 @@
   <text x="812" y="449" font-size="15" fill="#0F172A">submits jobs</text>
 
   <!-- files to storage -->
-  <path d="M786,513 H940" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
+  <path d="M786,509 H940" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
   <!-- files to other storage sites: link only -->
-  <path d="M786,528 H905 V602 H1340" fill="none" stroke="#5E6880" stroke-width="2.5" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#a-plain)"/>
+  <path d="M786,523 H905 V566 H1320 V602 H1340" fill="none" stroke="#5E6880" stroke-width="2.5" stroke-dasharray="1 7" stroke-linecap="round" marker-end="url(#a-plain)"/>
   <!-- files to IMBB Cloud -->
-  <path d="M786,543 H860 V666 H940" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
+  <path d="M786,537 H880 V607 H940" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
+  <!-- files to a NAS -->
+  <path d="M786,551 H855 V677 H940" fill="none" stroke="#5E6880" stroke-width="2" marker-end="url(#a-plain)"/>
 
   <!-- agent to AI providers: data leaves the institute -->
   <path d="M786,726 H1340" fill="none" stroke="#F08A3C" stroke-width="4" stroke-dasharray="12 7" marker-end="url(#a-out)"/>

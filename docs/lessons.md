@@ -16,6 +16,11 @@ Files in `/etc/ood/config/ondemand.d` are evaluated as code, so they must be roo
 sticky bit: anyone can delete or replace anyone's files. Nothing in the portal can fix that; it is a setting
 of the export.
 
+**Network disks trust the machine that mounts them.** With ordinary NFS (`sec=sys`) the server believes the
+user number the client sends. Root on any machine that may mount the disk can become any user (`su`), so
+"root squash" protects nobody's files. Keep the list of machines in each export short, and never `*`. A NAS
+reached with a person's own key ([nas.md](nas.md)) is different: there the NAS itself checks who is asking.
+
 **The portal is not a privacy layer.** It shows a person what they could see in a terminal. Where home or work
 folders are readable by others, they are readable in the Files app as well. Where Slurm shows all jobs, the
 portal does too. Settle this on the cluster, not in the portal.
@@ -53,7 +58,9 @@ such a machine the limits are a guardrail.
 
 **The desktop app shipped with Open OnDemand** shares the person's live desktop session on a machine where they
 also sit at the screen, and it emptied `~/.config/autostart`. We use our own (`apps/desktop`), which starts a
-separate session and leaves the person's settings alone.
+separate session and leaves the person's settings alone. Removing its settings is not enough: the app stays
+under All Apps, as a second "Desktop". `apply-portal-config.sh` closes its folder to everyone but root
+(`HIDDEN_APPS`), which is Open OnDemand's own way of hiding an app, and does so again after a package update.
 
 **The `docker` group is root.** Several users were in it on the test machine. Agent sessions are denied the
 Docker socket, but that only covers sessions.
@@ -64,6 +71,17 @@ Docker socket, but that only covers sessions.
 starts each person's web server by group *name*, gets the wrong one, and the landing page answers 403.
 `fix-primary-group-name.sh` gives the directory's group a second, unique local name. Check on every machine
 that uses a directory: `getent group users` and `id <user>`.
+
+**The terminal on a phone.** The portal's terminal takes every touch for itself, so a phone never shows its
+keyboard. `branding/hibu/public/shell-touch.js` adds a hidden text field that takes the typing, a row of keys
+(Esc, Tab, Ctrl+C, arrows, Enter) and a panel for copy and paste. It is loaded by one line that
+`apply-portal-config.sh` adds to Open OnDemand's terminal page, the only file of theirs we touch; the script
+adds it again after a package update. Test it with a phone emulated in a browser's developer tools, not by
+narrowing a window. Even so, a phone is for looking at jobs and files, not for working in a terminal.
+
+**The Develop menu doubles the apps.** A person in `DEV_USERS` who has links in `~/ondemand/dev` sees each of
+those apps twice under All Apps, the second marked "Sandbox App". Nobody else does. Remove the links, or the
+person from `DEV_USERS`.
 
 **Things read once, at start.** A person's web server reads the settings, the apps and the list of connected
 storage when it starts. After a change, *Help, Restart Web Server* (or the restart the script does). A cloud
