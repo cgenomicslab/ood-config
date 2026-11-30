@@ -53,7 +53,7 @@ dex:
         insecureNoSSL: true
         userSearch:
           baseDN: cn=users,dc=cglab
-          filter: "(&(objectClass=posixAccount)(memberOf=cn=cglab,cn=groups,dc=cglab))"
+          filter: "(&(objectClass=posixAccount)(|(memberOf=cn=cglab,cn=groups,dc=cglab)(memberOf=cn=cglab-friends,cn=groups,dc=cglab)))"
           username: uid
           idAttr: uid
           emailAttr: mail

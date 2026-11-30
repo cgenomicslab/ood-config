@@ -57,7 +57,7 @@ sudo bash sites/cglab-2/agents/install-agents.sh             # AI agent sessions
 sudo bash sites/cglab-2/ondemand/apply-portal-config.sh      # portal config, branding, apps, notebooks
 ```
 
-The portal is then at `https://139.91.66.55`. Login is with the lab LDAP account, for members of the group `cglab`.
+The portal is then at `https://139.91.66.55`. Login is with the lab LDAP account, for members of the groups `cglab` and `cglab-friends`.
 `sites/cglab-2/ondemand/diagnose.sh` only reads logs and state, for when something does not work.
 
 ### What each script installs, and when to run it again
